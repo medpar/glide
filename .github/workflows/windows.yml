@@ -133,10 +133,20 @@ jobs:
           }
           # Verify Glide Camera registered by the SYSTEM service is enumerated and
           # activates live through Windows Frame Server as a normal user (like Teams).
+          # Server runners default camera privacy consent to Deny; allow desktop apps as on desktop Windows 11.
+          foreach ($root in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam",
+                              "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam")) {
+            New-Item -Path $root -Force | Out-Null
+            Set-ItemProperty -Path $root -Name Value -Value "Allow" -ErrorAction SilentlyContinue
+            New-Item -Path "$root\NonPackaged" -Force | Out-Null
+            Set-ItemProperty -Path "$root\NonPackaged" -Name Value -Value "Allow" -ErrorAction SilentlyContinue
+          }
           $svcLog = Get-Content C:\ProgramData\Glide\logs\service*.log -ErrorAction SilentlyContinue
           $svcLog | Select-String -Pattern "virtual audio|Glide Camera" | Out-Host
           & "C:\Program Files\Glide\glide.exe" --camera check | Out-Host
           if ($LASTEXITCODE -ne 0) {
+            Get-Service FrameServer* -ErrorAction SilentlyContinue | Format-Table Status, Name, StartType -AutoSize | Out-Host
+            icacls "C:\Program Files\Glide\camera" | Out-Host
             Write-Host "FAIL: Glide Camera could not be enumerated or activated in Frame Server"
             exit 1
           }
