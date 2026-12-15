@@ -66,6 +66,7 @@ pub struct GlideSession {
 struct MicIn {
     encoder: Option<glide_core::audio::Encoder>,
     pending: Vec<f32>,
+    frame: Vec<f32>,
     seq: u32,
 }
 
@@ -82,23 +83,45 @@ struct AudioOut {
     decoder: Mutex<Option<glide_core::audio::Decoder>>,
     buffer: Mutex<glide_core::audio::JitterBuffer>,
     packets: std::sync::atomic::AtomicU64,
+    flush_armed: std::sync::atomic::AtomicBool,
 }
 
 impl AudioOut {
-    fn receive(&self, seq: u32, data: &[u8]) {
+    fn receive(self: &Arc<Self>, seq: u32, data: &[u8]) {
         let mut pcm = Vec::with_capacity(glide_core::audio::FRAME * glide_core::audio::CHANNELS * 2);
+        let pending;
         {
             let mut d = self.decoder.lock().unwrap();
             if d.is_none() {
                 *d = glide_core::audio::Decoder::new();
             }
             let ok = d.as_mut().is_some_and(|d| d.decode(seq, data, &mut pcm));
+            pending = d.as_ref().is_some_and(|d| d.has_pending());
             if !ok {
                 return;
             }
         }
         self.packets.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.buffer.lock().unwrap().push(&pcm);
+        if !pcm.is_empty() {
+            self.buffer.lock().unwrap().push(&pcm);
+        }
+        if pending && !self.flush_armed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let me = Arc::clone(self);
+            runtime().spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+                me.flush_armed.store(false, std::sync::atomic::Ordering::Release);
+                let mut pcm = Vec::with_capacity(glide_core::audio::FRAME * glide_core::audio::CHANNELS * 2);
+                {
+                    let mut d = me.decoder.lock().unwrap();
+                    if let Some(d) = d.as_mut() {
+                        d.flush_overdue(&mut pcm);
+                    }
+                }
+                if !pcm.is_empty() {
+                    me.buffer.lock().unwrap().push(&pcm);
+                }
+            });
+        }
     }
 }
 
@@ -193,6 +216,7 @@ pub unsafe extern "C" fn glide_connect(config_json: *const c_char, callbacks: Gl
         decoder: Mutex::new(None),
         buffer: Mutex::new(glide_core::audio::JitterBuffer::new()),
         packets: Default::default(),
+        flush_armed: Default::default(),
     });
     let a2 = audio.clone();
     let events: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |e: Event| {
@@ -571,26 +595,28 @@ pub unsafe extern "C" fn glide_mic_push(s: *const GlideSession, samples: *const 
     }
     let input = unsafe { std::slice::from_raw_parts(samples, frames as usize * channels as usize) };
     let Ok(mut mic) = s.mic.lock() else { return };
-    if mic.encoder.is_none() {
-        mic.encoder = Encoder::new_voice(40_000);
+    let MicIn { encoder, pending, frame, seq } = &mut *mic;
+    if encoder.is_none() {
+        *encoder = Encoder::new_voice(64_000);
     }
     if channels == 1 {
-        mic.pending.extend(input.iter().flat_map(|&v| [v, v]));
+        pending.extend(input.iter().flat_map(|&v| [v, v]));
     } else {
-        mic.pending.extend_from_slice(input);
+        pending.extend_from_slice(input);
     }
     let packet = FRAME * CHANNELS;
     let mut start = 0;
-    while mic.pending.len() - start >= packet {
-        let pcm: Vec<f32> = mic.pending[start..start + packet].to_vec();
+    while pending.len() - start >= packet {
+        frame.clear();
+        frame.extend_from_slice(&pending[start..start + packet]);
         start += packet;
-        let seq = mic.seq;
-        mic.seq = mic.seq.wrapping_add(1);
-        if let Some(data) = mic.encoder.as_mut().and_then(|e| e.encode(&pcm)) {
-            s.handle.send(Cmd::Mic { seq, data });
+        let cur_seq = *seq;
+        *seq = seq.wrapping_add(1);
+        if let Some(data) = encoder.as_mut().and_then(|e| e.encode(frame)) {
+            s.handle.send(Cmd::Mic { seq: cur_seq, data });
         }
     }
-    mic.pending.drain(..start);
+    pending.drain(..start);
 }
 
 /// The microphone stopped: the next push starts a new stream.

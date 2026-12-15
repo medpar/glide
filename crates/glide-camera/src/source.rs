@@ -50,6 +50,9 @@ fn media_type(width: u32, height: u32) -> Result<IMFMediaType> {
         t.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
         t.SetUINT32(&MF_MT_SAMPLE_SIZE, width * height * 3 / 2)?;
         t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
         Ok(t)
     }
 }

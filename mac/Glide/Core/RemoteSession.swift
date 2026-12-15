@@ -98,7 +98,9 @@ final class RemoteSession {
 
     private var mic: MicCapture?
     private var camera: CameraCapture?
-    private let deviceLock = NSLock()
+    private let micLock = NSLock()
+    private let cameraLock = NSLock()
+    private var directPath = false
 
     /// Lets the PC use this Mac's microphone and camera. Main thread only.
     func offerDevices(mic: Bool, camera: Bool) {
@@ -111,8 +113,8 @@ final class RemoteSession {
             if mic == nil {
                 let m = MicCapture { [weak self] samples, frames in
                     guard let self else { return }
-                    self.deviceLock.lock()
-                    defer { self.deviceLock.unlock() }
+                    self.micLock.lock()
+                    defer { self.micLock.unlock() }
                     guard let h = self.handle else { return }
                     glide_mic_push(h, samples, UInt32(frames), 1)
                 }
@@ -123,13 +125,13 @@ final class RemoteSession {
         } else if let m = mic {
             m.stop()
             mic = nil
-            deviceLock.lock()
+            micLock.lock()
             if let h = handle { glide_mic_reset(h) }
-            deviceLock.unlock()
+            micLock.unlock()
         }
     }
 
-    /// Turns the camera on, at the size the PC's app asked for, while it is used. Main thread only.
+    /// Turns the camera on, at the size and rate the PC's app asked for, while it is used. Main thread only.
     func setCamera(_ format: DevicesEvent.Format?, onDenied: @escaping () -> Void) {
         guard let format else {
             camera?.stop()
@@ -139,17 +141,23 @@ final class RemoteSession {
         if camera == nil {
             let c = CameraCapture { [weak self] data, key, w, h in
                 guard let self else { return }
-                self.deviceLock.lock()
-                defer { self.deviceLock.unlock() }
+                self.cameraLock.lock()
+                defer { self.cameraLock.unlock() }
                 guard let handle = self.handle else { return }
                 data.withUnsafeBytes { raw in
                     glide_camera_frame(handle, raw.bindMemory(to: UInt8.self).baseAddress, data.count, key, UInt32(w), UInt32(h))
                 }
             }
             c.onDenied = onDenied
+            c.setDirectPath(directPath)
             camera = c
         }
-        camera?.start(width: format.width, height: format.height)
+        camera?.start(width: format.width, height: format.height, fps: format.fps)
+    }
+
+    func setDirectPath(_ direct: Bool) {
+        directPath = direct
+        camera?.setDirectPath(direct)
     }
 
     func cameraKeyframe() {
@@ -165,9 +173,11 @@ final class RemoteSession {
         mic = nil
         camera?.stop()
         camera = nil
-        deviceLock.lock()
+        micLock.lock()
+        cameraLock.lock()
         handle = nil
-        deviceLock.unlock()
+        cameraLock.unlock()
+        micLock.unlock()
         glide_free(h)
         box.release()
     }

@@ -102,6 +102,47 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE }
           exit $code
 
+      - name: Virtual microphone and camera
+        run: |
+          # Server runners leave Windows Audio stopped by default; start it as on desktop Windows 11.
+          try { Set-Service AudioEndpointBuilder -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service AudioEndpointBuilder -ErrorAction SilentlyContinue } catch {}
+          try { Set-Service Audiosrv -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service Audiosrv -ErrorAction SilentlyContinue } catch {}
+          # Wait for the service's startup thread to finish installing the bundled virtual audio driver.
+          $va = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            $va = Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ROOT\VIRTUALAUDIODRIVER*' }
+            if ($va -and $va.Status -eq 'OK') { break }
+            Start-Sleep 1
+          }
+          $va | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200 | Write-Host
+          if (-not $va -or $va.Status -ne 'OK') {
+            Get-Content C:\ProgramData\Glide\logs\service*.log -ErrorAction SilentlyContinue | Select-String -Pattern "virtual audio|audio|camera" | Out-Host
+            Write-Host "FAIL: bundled Microsoft-signed virtual audio driver is not running"
+            exit 1
+          }
+          $eps = $null
+          for ($i = 0; $i -lt 20; $i++) {
+            $eps = @(Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Unitra*' -and $_.Status -eq 'OK' })
+            if ($eps.Count -ge 2) { break }
+            Start-Sleep 1
+          }
+          $eps | Format-Table Status, FriendlyName, InstanceId -AutoSize | Out-String -Width 200 | Write-Host
+          if ($eps.Count -lt 2) {
+            Write-Host "FAIL: expected Unitra speaker and microphone endpoints, found $($eps.Count)"
+            exit 1
+          }
+          # Verify Glide Camera registration (present on Windows 11 / Server 2025 Desktop).
+          & "C:\Program Files\Glide\glide.exe" --camera install | Out-Host
+          $camCode = $LASTEXITCODE
+          Write-Host "camera install exit code: $camCode"
+          $cams = @(Get-PnpDevice -Class Camera -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Glide*' })
+          $cams | Format-Table Status, FriendlyName, InstanceId -AutoSize | Out-String -Width 200 | Write-Host
+          if ($camCode -ne 0 -and $camCode -ne 10 -and $camCode -ne 12) {
+            Write-Host "FAIL: unexpected camera setup exit code $camCode"
+            exit 1
+          }
+          exit 0
+
       - name: Clipboard pictures
         run: |
           $st = (target\release\glide.exe --status | Out-String | ConvertFrom-Json)

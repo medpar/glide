@@ -177,9 +177,11 @@ screens change.
   converts `CF_DIBV5` / `CF_DIB` back to PNG when a Windows app only offers a
   bitmap. A picture file copied in Finder goes as the picture. A clipboard of
   more than 30 MiB isn't sent: the relay takes messages of up to 32 MiB.
-* Sound: WASAPI loopback of the PC's default output, 48 kHz stereo, Opus in 10 ms
-  packets (a pure-Rust libopus build), a 30–120 ms jitter buffer on the Mac and
-  `AVAudioEngine` for output.
+* Sound: WASAPI loopback of the PC's default real output (never capturing a
+  virtual microphone cable), 48 kHz stereo, Opus in 10 ms packets (a pure-Rust
+  libopus build) with a 500 ms silence hangover, out-of-order UDP reordering,
+  a 20–75 ms zero-click jitter buffer with smooth clock-drift tracking, and
+  `AVAudioEngine` with automatic AirPods A2DP ↔ HFP recovery.
 
 ## The Mac's microphone and camera
 
@@ -189,18 +191,26 @@ and the Mac switches its microphone or camera on only while it is in use, so the
 privacy lights mean what they say and AirPods keep their better sound until a call
 starts.
 
-* Microphone: Windows has no signed driver Glide could ship, so the Mac's
-  microphone (48 kHz, one channel of Opus voice with in-band FEC, in 10 ms
-  packets) is played into a virtual audio cable on the PC (VB-CABLE or Virtual
-  Audio Cable). Glide makes the cable's recording end the default microphone
-  while the Mac is connected and gives the old default back afterwards. "In use"
-  means an app is recording from the cable.
+* Microphone: Glide carries and installs a Microsoft-attestation-signed virtual
+  audio cable on x64 Windows 10 2004+ and Windows 11 (UnitraMic, MIT / MS-PL;
+  see `crates/glide-host/driver/audio`), and also supports VB-CABLE or Virtual
+  Audio Cable when already installed. The Mac captures with a real-time
+  `AVAudioSinkNode` and a phase-continuous 16-tap Blackman-windowed sinc
+  resampler (16/24 kHz AirPods HFP → 48 kHz), encodes 64 kbps fullband Opus voice with in-band FEC
+  in 10 ms packets, and the PC plays it into the cable's render end with a 20 ms
+  WASAPI buffer and out-of-order recovery. Glide makes the cable's recording
+  end the default microphone while the Mac is connected, keeps it from ever
+  becoming the default speaker, and gives the old default back afterwards. A 3 s
+  hold-over window keeps the mic and camera awake across brief lobby-to-call
+  transitions (e.g. Microsoft Teams) so AirPods never bounce profiles mid-join.
 * Camera: "Glide Camera" is a Windows 11 virtual camera (`MFCreateVirtualCamera`).
   Its media source (`crates/glide-camera`, a COM DLL that glide.exe carries and
-  registers) runs in Frame Server and reads pictures from shared memory, or shows
-  black while the Mac sends nothing. The Mac encodes its camera with VideoToolbox
-  (H.264 Constrained Baseline, a keyframe every 2 s or when asked) at the size the
-  PC's app opened the camera with; the agent decodes it with OpenH264 into NV12.
+  registers) runs in Frame Server, exposes BT.709 NV12 frames from shared memory
+  with aspect-preserving bilinear center-crop scaling, or shows black while the
+  Mac sends nothing. The Mac encodes its camera with VideoToolbox (H.264
+  Constrained Baseline, BT.709, adaptive bitrate for direct vs relay, a keyframe
+  every 2 s or when asked), frames are reordered across QUIC unidirectional
+  streams on the host, and the agent decodes them with OpenH264 into NV12.
 
 ## Files
 

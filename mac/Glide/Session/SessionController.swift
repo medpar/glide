@@ -538,8 +538,8 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         let denied: (String) -> Void = { [weak self] kind in self?.privacyDenied(kind) }
         session?.setMicrophone(pc.redirectMicrophone && e.mic.inUse) { denied("Microphone") }
         session?.setCamera(pc.redirectCameras && e.camera.inUse ? (e.camera_format ?? .init(width: 1280, height: 720, fps: 30)) : nil) { denied("Camera") }
-        if pc.redirectMicrophone, e.mic.state == "unavailable", let r = e.mic.reason { pcNotice(r) }
-        if pc.redirectCameras, e.camera.state == "unavailable", let r = e.camera.reason { pcNotice(r) }
+        if pc.redirectMicrophone, e.mic.state == "unavailable", let r = e.mic.reason, !r.hasPrefix("Setting up") { pcNotice(r) }
+        if pc.redirectCameras, e.camera.state == "unavailable", let r = e.camera.reason, !r.hasPrefix("Setting up") { pcNotice(r) }
     }
 
     func sessionCameraKeyframe() {
@@ -650,6 +650,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
 
     func sessionPath(_ path: PathKind) {
         stats.path = path
+        session?.setDirectPath(path != .relay)
     }
 
     func sessionEnded(_ error: SessionError) {
