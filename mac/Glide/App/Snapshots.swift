@@ -32,6 +32,7 @@ enum Snapshots {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             let shown = NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }
             print("sample windows: \(shown.map { "\($0.title) \(Int($0.frame.width))x\(Int($0.frame.height))" })")
+            fflush(stdout)
             guard !shown.contains(where: { $0.frame.width >= 600 }) else { return }
             let controller = NSHostingController(rootView: HomeView().frame(minWidth: 640, minHeight: 400))
             controller.sceneBridgingOptions = [.toolbars, .title]
