@@ -1,0 +1,502 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		091142316C88A1C22ADEEDB8 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 869E5840A1264AACB130347E /* Renderer.swift */; };
+		28220CF645817A9A238996D4 /* PCEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D99367445168A75F75269D7 /* PCEditor.swift */; };
+		2FDD0EE060A5927F7C298183 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 955A3FCD006F8CCB2AB0366F /* Sparkle.framework */; };
+		4A377B58B1FE9114AD8DC0B2 /* ClipboardSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */; };
+		4CCAD7134C0ABA3FD3E1F3A8 /* SessionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D849397E28FA0142F71556 /* SessionOverlay.swift */; };
+		4FDF9FF633104BD563D8D345 /* KeyboardMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E906E2DC4360D1A23C9F62C /* KeyboardMapper.swift */; };
+		52C4758841B48B66F4DC7488 /* SSH.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE1BD37BA0804A19299A73C /* SSH.swift */; };
+		6926A6D41A45DB0E8B092E1B /* SessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB34DECD5C7E8ACF7116774F /* SessionController.swift */; };
+		697BF9847D4B3CE3DC8E0180 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */; };
+		7A82909EC07C00892CCBBE62 /* RemoteSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0446DBB133D5388EC413C5 /* RemoteSession.swift */; };
+		85919A5F0D4B0FDF37C15540 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BBA96ED39A779B4F86C68B /* HomeView.swift */; };
+		9CEAA3C6049F812937EDD905 /* ConnectionInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */; };
+		A72E87CDA3E78839040BB50D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */; };
+		B035BF7D5D4DE24211C739A6 /* GlideApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EE4AFBF9C090C1B5F66464A /* GlideApp.swift */; };
+		B17B3D2B116DB7BBED1BC80F /* SSHConfigFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57D6E91F9E902F0536C30A73 /* SSHConfigFile.swift */; };
+		B40D75E8EA61EAFC023AA424 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EB830B59C224C6EC80443E /* SettingsView.swift */; };
+		BB0E0C45C793F4CA2C411895 /* AudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 866EB0A5AAA6980536220388 /* AudioPlayer.swift */; };
+		C25E05D8F58BDBC9A0112D4F /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 604366C250361D6673865F62 /* Store.swift */; };
+		D6D20FDDD6143F4147AF99D3 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FB1B5CE3407762CC8A6C241 /* SessionView.swift */; };
+		D788AB9493D4F8338C93DAB8 /* Snapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41DA4DDD592068505C8EFD1A /* Snapshots.swift */; };
+		EB06F73A750A65377058C705 /* Sparkle.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 955A3FCD006F8CCB2AB0366F /* Sparkle.framework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F3AA06356C83157B17EEE210 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6020DD8867FEA5391442DC2C /* Models.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		40AA9B0BD1D7ABEF30394861 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				EB06F73A750A65377058C705 /* Sparkle.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		02BBA96ED39A779B4F86C68B /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
+		41DA4DDD592068505C8EFD1A /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snapshots.swift; sourceTree = "<group>"; };
+		4D99367445168A75F75269D7 /* PCEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCEditor.swift; sourceTree = "<group>"; };
+		5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		50EB830B59C224C6EC80443E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		57D6E91F9E902F0536C30A73 /* SSHConfigFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHConfigFile.swift; sourceTree = "<group>"; };
+		5E906E2DC4360D1A23C9F62C /* KeyboardMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardMapper.swift; sourceTree = "<group>"; };
+		5FB1B5CE3407762CC8A6C241 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
+		6020DD8867FEA5391442DC2C /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		604366C250361D6673865F62 /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store.swift; sourceTree = "<group>"; };
+		866EB0A5AAA6980536220388 /* AudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayer.swift; sourceTree = "<group>"; };
+		869E5840A1264AACB130347E /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
+		8EE4AFBF9C090C1B5F66464A /* GlideApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlideApp.swift; sourceTree = "<group>"; };
+		955A3FCD006F8CCB2AB0366F /* Sparkle.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Sparkle.framework; path = Vendor/Sparkle.framework; sourceTree = "<group>"; };
+		97C6EBB568AC2ADAFB1A70E0 /* Glide.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Glide.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9BE1BD37BA0804A19299A73C /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
+		C0D849397E28FA0142F71556 /* SessionOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionOverlay.swift; sourceTree = "<group>"; };
+		CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
+		DE0446DBB133D5388EC413C5 /* RemoteSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSession.swift; sourceTree = "<group>"; };
+		E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionInfo.swift; sourceTree = "<group>"; };
+		EB34DECD5C7E8ACF7116774F /* SessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionController.swift; sourceTree = "<group>"; };
+		ED780262C331CCBE70F32EDD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C1A45032CBB16193099EB372 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2FDD0EE060A5927F7C298183 /* Sparkle.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0DBDD1188172043B6B135611 /* Glide */ = {
+			isa = PBXGroup;
+			children = (
+				4D293E125FF2C7E6C03C6EFD /* App */,
+				A6FFF277C78026800B39C8AF /* Core */,
+				E03AE3AFB095DBE74F5DD029 /* Resources */,
+				16D08FE6CB11AF136B193635 /* Session */,
+				B11554B09A6E0E0881D89892 /* UI */,
+			);
+			path = Glide;
+			sourceTree = "<group>";
+		};
+		16D08FE6CB11AF136B193635 /* Session */ = {
+			isa = PBXGroup;
+			children = (
+				866EB0A5AAA6980536220388 /* AudioPlayer.swift */,
+				22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */,
+				E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */,
+				5E906E2DC4360D1A23C9F62C /* KeyboardMapper.swift */,
+				869E5840A1264AACB130347E /* Renderer.swift */,
+				EB34DECD5C7E8ACF7116774F /* SessionController.swift */,
+				C0D849397E28FA0142F71556 /* SessionOverlay.swift */,
+				5FB1B5CE3407762CC8A6C241 /* SessionView.swift */,
+				CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */,
+			);
+			path = Session;
+			sourceTree = "<group>";
+		};
+		3282AC102F31764712025762 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				955A3FCD006F8CCB2AB0366F /* Sparkle.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		4D293E125FF2C7E6C03C6EFD /* App */ = {
+			isa = PBXGroup;
+			children = (
+				8EE4AFBF9C090C1B5F66464A /* GlideApp.swift */,
+				41DA4DDD592068505C8EFD1A /* Snapshots.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		94BA5C58C1A72FDC6E953004 = {
+			isa = PBXGroup;
+			children = (
+				0DBDD1188172043B6B135611 /* Glide */,
+				3282AC102F31764712025762 /* Frameworks */,
+				F0257EE2523A968F22A93828 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A6FFF277C78026800B39C8AF /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				6020DD8867FEA5391442DC2C /* Models.swift */,
+				DE0446DBB133D5388EC413C5 /* RemoteSession.swift */,
+				9BE1BD37BA0804A19299A73C /* SSH.swift */,
+				57D6E91F9E902F0536C30A73 /* SSHConfigFile.swift */,
+				604366C250361D6673865F62 /* Store.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		B11554B09A6E0E0881D89892 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				02BBA96ED39A779B4F86C68B /* HomeView.swift */,
+				4D99367445168A75F75269D7 /* PCEditor.swift */,
+				50EB830B59C224C6EC80443E /* SettingsView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		E03AE3AFB095DBE74F5DD029 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */,
+				ED780262C331CCBE70F32EDD /* Info.plist */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		F0257EE2523A968F22A93828 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				97C6EBB568AC2ADAFB1A70E0 /* Glide.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		936B9B754CEB2B9DB5C2DE7E /* Glide */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 136EAE6969C4A2C055CC773B /* Build configuration list for PBXNativeTarget "Glide" */;
+			buildPhases = (
+				77037554F0EE7D44B0DB2A59 /* Build Rust core */,
+				CE014D1674B58123726B5048 /* Sources */,
+				A69B313BC2461CB831565779 /* Resources */,
+				C1A45032CBB16193099EB372 /* Frameworks */,
+				40AA9B0BD1D7ABEF30394861 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Glide;
+			packageProductDependencies = (
+			);
+			productName = Glide;
+			productReference = 97C6EBB568AC2ADAFB1A70E0 /* Glide.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B2C87CDC4AB5959E237BDBE6 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 71EC61E422414CCFC29A82A5 /* Build configuration list for PBXProject "Glide" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 94BA5C58C1A72FDC6E953004;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = F0257EE2523A968F22A93828 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				936B9B754CEB2B9DB5C2DE7E /* Glide */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A69B313BC2461CB831565779 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A72E87CDA3E78839040BB50D /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		77037554F0EE7D44B0DB2A59 /* Build Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust core";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\ncd \"$SRCROOT/..\"\ncargo build --release -p glide-client --target aarch64-apple-darwin\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		CE014D1674B58123726B5048 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BB0E0C45C793F4CA2C411895 /* AudioPlayer.swift in Sources */,
+				4A377B58B1FE9114AD8DC0B2 /* ClipboardSync.swift in Sources */,
+				9CEAA3C6049F812937EDD905 /* ConnectionInfo.swift in Sources */,
+				B035BF7D5D4DE24211C739A6 /* GlideApp.swift in Sources */,
+				85919A5F0D4B0FDF37C15540 /* HomeView.swift in Sources */,
+				4FDF9FF633104BD563D8D345 /* KeyboardMapper.swift in Sources */,
+				F3AA06356C83157B17EEE210 /* Models.swift in Sources */,
+				28220CF645817A9A238996D4 /* PCEditor.swift in Sources */,
+				7A82909EC07C00892CCBBE62 /* RemoteSession.swift in Sources */,
+				091142316C88A1C22ADEEDB8 /* Renderer.swift in Sources */,
+				52C4758841B48B66F4DC7488 /* SSH.swift in Sources */,
+				B17B3D2B116DB7BBED1BC80F /* SSHConfigFile.swift in Sources */,
+				6926A6D41A45DB0E8B092E1B /* SessionController.swift in Sources */,
+				4CCAD7134C0ABA3FD3E1F3A8 /* SessionOverlay.swift in Sources */,
+				D6D20FDDD6143F4147AF99D3 /* SessionView.swift in Sources */,
+				B40D75E8EA61EAFC023AA424 /* SettingsView.swift in Sources */,
+				D788AB9493D4F8338C93DAB8 /* Snapshots.swift in Sources */,
+				C25E05D8F58BDBC9A0112D4F /* Store.swift in Sources */,
+				697BF9847D4B3CE3DC8E0180 /* VideoDecoder.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		2D90AB4995AD19DF6C5CCA3F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		3EAF8C6732278D539BA26AB9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		613A63DB4BF8A372B6AE340A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 10100;
+				ENABLE_HARDENED_RUNTIME = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(SRCROOT)/Vendor",
+					"\"Vendor\"",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				GLIDE_RELAY_URL = "https://relay.invalid";
+				INFOPLIST_FILE = Glide/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/aarch64-apple-darwin/release";
+				MARKETING_VERSION = 1.1.0;
+				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide;
+				PRODUCT_NAME = Glide;
+				SDKROOT = macosx;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/GlideBridge";
+			};
+			name = Debug;
+		};
+		68380938107810EF2985E80E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 10100;
+				ENABLE_HARDENED_RUNTIME = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(SRCROOT)/Vendor",
+					"\"Vendor\"",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				GLIDE_RELAY_URL = "https://relay.invalid";
+				INFOPLIST_FILE = Glide/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/aarch64-apple-darwin/release";
+				MARKETING_VERSION = 1.1.0;
+				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide;
+				PRODUCT_NAME = Glide;
+				SDKROOT = macosx;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/GlideBridge";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		136EAE6969C4A2C055CC773B /* Build configuration list for PBXNativeTarget "Glide" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				613A63DB4BF8A372B6AE340A /* Debug */,
+				68380938107810EF2985E80E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		71EC61E422414CCFC29A82A5 /* Build configuration list for PBXProject "Glide" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2D90AB4995AD19DF6C5CCA3F /* Debug */,
+				3EAF8C6732278D539BA26AB9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B2C87CDC4AB5959E237BDBE6 /* Project object */;
+}

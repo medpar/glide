@@ -1,0 +1,20 @@
+[package]
+name = "glide-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Release tooling: update signing keys and manifests"
+
+[[bin]]
+name = "glide-release"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true
+rand.workspace = true
+glide-core.workspace = true

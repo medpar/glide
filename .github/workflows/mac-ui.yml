@@ -1,0 +1,86 @@
+name: mac-ui
+
+# The Mac app's windows on a real screen, light and dark, with sample PCs:
+# the main window, Edit PC on each tab, and Settings. Screenshots land in the
+# artifact. Then `ssh` through the app to a synthetic PC on a local relay.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          scripts/fetch-sparkle.sh
+          xcodebuild -quiet -project mac/Glide.xcodeproj -scheme Glide -configuration Release \
+            -derivedDataPath build -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO build
+          codesign --force --deep -s - build/Build/Products/Release/Glide.app
+          mkdir -p shots
+      - name: Screenshots
+        run: |
+          APP="$PWD/build/Build/Products/Release/Glide.app"
+          shot() {
+            open -n -a "$APP" --stdout "$PWD/shots/$name.txt" --stderr "$PWD/shots/$name.txt" --args -ApplePersistenceIgnoreState YES --show-sample "$@"
+            sleep 7; screencapture -x "shots/$name.png"
+            pkill -f "Glide.app/Contents/MacOS/Glide" || true; sleep 1
+          }
+          for look in light dark; do
+            name=home-$look shot --appearance $look
+            name=home-selected-$look shot --appearance $look --select
+            name=edit-general-$look shot --appearance $look --edit 0
+            name=edit-display-$look shot --appearance $look --edit 1
+            name=edit-devices-$look shot --appearance $look --edit 2
+            name=settings-$look shot --appearance $look --settings
+          done
+          # Offscreen renders: Connection Information and the session overlays.
+          "$APP/Contents/MacOS/Glide" -ApplePersistenceIgnoreState YES --render-snapshots "$PWD/shots/render" || echo "renders failed"
+          cat shots/*.txt
+      - name: SSH through the app
+        run: |
+          APP="$PWD/build/Build/Products/Release/Glide.app"
+          T="$RUNNER_TEMP/ssh"; mkdir -p "$T"
+          cargo build --release -p glide-host -p glide-client --features glide-client/cli
+          (cd server && npm ci --no-audit --no-fund)
+          (cd server && npx wrangler dev --port 8787 --ip 127.0.0.1 > "$T/wrangler.log" 2>&1 &)
+          for i in $(seq 1 90); do curl -sf http://127.0.0.1:8787/v1/ping > /dev/null && break; sleep 1; done
+          target/release/glide --console --synthetic --config "$T/host.json" --relay http://127.0.0.1:8787 --password ci-pw > "$T/host.log" 2>&1 &
+          for i in $(seq 1 30); do [ -f "$T/host.json" ] && break; sleep 1; done; sleep 2
+          ID=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['host_id'])" "$T/host.json")
+          # Pair a test identity, then make it this Mac's, with the PC saved in Glide.
+          target/release/glide-cli --relay http://127.0.0.1:8787 --id $ID --password ci-pw --seconds 2 --state "$T/cli" --min-frames 1
+          G="$HOME/Library/Application Support/Glide"
+          mkdir -p "$G/Secrets"
+          cp "$T/cli/identity" "$G/Secrets/device-identity"
+          printf '[{"hostID": "%s", "friendlyName": "CI PC"}]' $ID > "$G/pcs.json"
+          defaults write io.github.medpar.glide relay http://127.0.0.1:8787
+          # Glide brings its entries in ~/.ssh/config up to date when it starts.
+          open -n -a "$APP" --args -ApplePersistenceIgnoreState YES
+          for i in $(seq 1 20); do grep -q "glide-$ID" ~/.ssh/config 2>/dev/null && break; sleep 1; done
+          pkill -f "Glide.app/Contents/MacOS/Glide" || true
+          cat ~/.ssh/config
+          code=0
+          ssh -o BatchMode=yes ci-pc 'echo "hello from $(hostname)"; exit 5' || code=$?
+          echo "exit status $code"
+          head -c 3000000 /dev/urandom > "$T/blob"
+          scp -o BatchMode=yes "$T/blob" "ci-pc:$T/copy"
+          cmp "$T/blob" "$T/copy"
+          tail -20 "$T/host.log"
+          [ $code = 5 ]
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-ui
+          path: shots

@@ -1,0 +1,220 @@
+name: e2e
+
+# The whole product on two real machines over the production relay (the
+# GLIDE_RELAY_URL secret). The PC starts on an older release and must update
+# itself to the live one. The Mac builds this commit's app and uses it on a
+# real screen: the main windows, a session in full screen, a window that gets
+# resized, then glide-cli times input to picture. Screenshots of the Mac's
+# screen and the PC's logs land in the artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: 9-digit ID for the PC
+        required: true
+      password:
+        description: Glide password for pairing
+        required: true
+      from:
+        description: Release the PC starts on
+        default: v1.1.0
+      expect:
+        description: Version the PC must update itself to
+        required: true
+      minutes:
+        description: Minutes the PC stays up after updating
+        default: "18"
+
+permissions:
+  contents: read
+
+env:
+  RELAY: ${{ secrets.GLIDE_RELAY_URL }}
+  GLIDE_RELAY_URL: ${{ secrets.GLIDE_RELAY_URL }}
+  CARGO_TERM_COLOR: never
+
+jobs:
+  pc:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Hide the password in the logs
+        run: Write-Output "::add-mask::$((Get-Content -Raw $env:GITHUB_EVENT_PATH | ConvertFrom-Json).inputs.password)"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.from }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Build the older release
+        run: cargo build --release -p glide-host
+
+      - name: Machine
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version
+          bcdedit /enum "{current}" | Select-String "testsigning|nointegritychecks"
+          try { "Secure Boot: $(Confirm-SecureBootUEFI)" } catch { "Secure Boot: not available" }
+
+      - name: Install the older release
+        run: |
+          New-Item -ItemType Directory -Force C:\ProgramData\Glide | Out-Null
+          Set-Content -Encoding ascii C:\ProgramData\Glide\config.json ('{"host_id":"' + "${{ inputs.id }}" + '"}')
+          # A GUI-subsystem program: piping makes PowerShell wait for it.
+          target\release\glide.exe --install | Out-Host
+          $exe = "C:\Program Files\Glide\glide.exe"
+          for ($i = 0; $i -lt 60; $i++) { try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { $st = $null }; if ($st.id) { break }; Start-Sleep 1 }
+          & $exe --set-password "${{ inputs.password }}" | Out-Host
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep 2
+            try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { continue }
+            if ($st.online) { break }
+          }
+          $st | ConvertTo-Json -Depth 4
+
+      - name: Wait for the automatic update
+        run: |
+          $exe = "C:\Program Files\Glide\glide.exe"
+          $t = Get-Date
+          for ($i = 0; $i -lt 100; $i++) {
+            Start-Sleep 6
+            try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { continue }
+            if ($st.version -eq "${{ inputs.expect }}" -and $st.online) { break }
+          }
+          "after {0:n0} s:" -f ((Get-Date) - $t).TotalSeconds
+          $st | ConvertTo-Json -Depth 4
+          if ($st.version -ne "${{ inputs.expect }}" -or -not $st.online) { Write-Host "FAIL: the PC did not update itself"; exit 1 }
+          for ($i = 0; $i -lt 60; $i++) { if (Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "virtual display (ready|unavailable)" -Quiet) { break }; Start-Sleep 2 }
+          Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "update|virtual display|power:" | ForEach-Object { $_.Line }
+
+      - name: Driver signature
+        run: |
+          $dir = "C:\Program Files\Glide\display"
+          Get-ChildItem $dir | Format-Table -AutoSize Name, Length
+          $sig = Get-AuthenticodeSignature "$dir\MttVDD.cat"
+          "catalog: $($sig.Status) / $($sig.SignerCertificate.Subject) / issued by $($sig.SignerCertificate.Issuer)"
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool.FullName verify /v "$dir\MttVDD.cat" 2>&1 | Select-String "Issued to|Successfully|Error|SignTool"
+          & $signtool.FullName verify /v /c "$dir\MttVDD.cat" "$dir\MttVDD.dll" 2>&1 | Select-String "Successfully|Error"
+          Select-String -Path "$dir\MttVDD.inf" -Pattern "UmdfService|ServiceBinary|\.sys|UmdfLibraryVersion|WUDFRd"
+          pnputil /enum-drivers | Select-String -Context 1,7 "mttvdd" | Out-String
+          Get-WinEvent -LogName Microsoft-Windows-CodeIntegrity/Operational -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match "MttVDD|WUDF" } | Select-Object -First 5 | Format-List TimeCreated, Id, Message
+
+      - name: Desktop for the Mac
+        run: |
+          Set-Content -Encoding utf8 "$env:TEMP\notes.txt" "Glide end-to-end test`r`nThe Mac below is in full screen.`r`n"
+          Start-Process notepad "$env:TEMP\notes.txt" -WindowStyle Maximized
+          Start-Sleep ([int]"${{ inputs.minutes }}" * 60)
+
+      - name: Collect logs
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Copy-Item C:\ProgramData\Glide\logs\* logs -ErrorAction SilentlyContinue
+          Get-PnpDevice -Class Display, Monitor | Format-Table -AutoSize Status, Class, FriendlyName, InstanceId | Out-File logs\devices.txt
+          # The artifact is public: keep the relay's address out of it.
+          if ($env:RELAY) {
+            $h = ([uri]$env:RELAY).Host
+            Get-ChildItem logs -File -Recurse | Where-Object { $_.Extension -notin '.bmp', '.png' } | ForEach-Object {
+              $t = [IO.File]::ReadAllText($_.FullName)
+              if ($t.Contains($h)) { [IO.File]::WriteAllText($_.FullName, $t.Replace($h, 'relay')) }
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc-logs
+          path: logs
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Hide the password in the logs
+        run: echo "::add-mask::$(jq -r .inputs.password "$GITHUB_EVENT_PATH")"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Machine
+        run: |
+          sw_vers
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          system_profiler SPDisplaysDataType | grep -E "Resolution|Retina|UI Looks|Main Display" || true
+
+      - name: Build
+        run: |
+          scripts/fetch-sparkle.sh
+          cargo build --release -p glide-client --features cli
+          xcodebuild -quiet -project mac/Glide.xcodeproj -scheme Glide -configuration Release \
+            -derivedDataPath build -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO \
+            GLIDE_RELAY_URL="$GLIDE_RELAY_URL" build
+          codesign --force --deep -s - build/Build/Products/Release/Glide.app
+          echo "GLIDE=$PWD/build/Build/Products/Release/Glide.app/Contents/MacOS/Glide" >> $GITHUB_ENV
+          mkdir -p shots
+
+      - name: The app on screen
+        run: |
+          # Through Launch Services, as from the Dock: that is what opens the main window.
+          shot() {
+            open -n -a "${GLIDE%/Contents/MacOS/Glide}" --args -ApplePersistenceIgnoreState YES --show-sample "$@"
+            sleep 6; screencapture -x "shots/$name.png"
+            pkill -f "Glide.app/Contents/MacOS/Glide" || true; sleep 1
+          }
+          for look in light dark; do
+            name=home-$look shot --appearance $look
+            name=edit-display-$look shot --appearance $look --edit 1
+          done
+          ls -la shots
+
+      - name: Wait for the PC
+        run: |
+          for i in $(seq 1 200); do
+            s=$(curl -s "$RELAY/v1/h/${{ inputs.id }}/status")
+            echo "$s" | grep -q '"online":true' && echo "$s" | grep -q '"ver":"${{ inputs.expect }}"' && break
+            sleep 10
+          done
+          echo "$s"
+          sleep 20
+
+      - name: Full screen
+        run: |
+          "$GLIDE" --connect ${{ inputs.id }} --password "${{ inputs.password }}" --identity-file id.txt \
+            --full-screen --quit-after 30 --save-frame shots/fullscreen-frame.png > fullscreen.txt 2>&1 &
+          sleep 22; screencapture -x shots/fullscreen.png; wait
+          grep TEST fullscreen.txt
+          cp "$HOME/Library/Application Support/Glide/last-session.json" last-session-fullscreen.txt && cat last-session-fullscreen.txt
+
+      - name: Window, then resized
+        run: |
+          "$GLIDE" --connect ${{ inputs.id }} --password "${{ inputs.password }}" --identity-file id.txt \
+            --resize-to 900x601 --quit-after 30 --save-frame shots/window-frame.png > window.txt 2>&1 &
+          sleep 12; screencapture -x shots/window.png; sleep 12; screencapture -x shots/window-resized.png; wait
+          grep TEST window.txt
+
+      - name: Input to picture
+        run: |
+          target/release/glide-cli --relay "$RELAY" --id ${{ inputs.id }} --password "${{ inputs.password }}" \
+            --state cli --seconds 2 --min-frames 3 --probe 15 --probe-click 0.5,0.5 --probe-key 1e --probe-undo 0e 2>&1 | grep -vE "^status:" | tee probe.txt
+
+      - name: Keep the relay out of the artifact
+        if: always()
+        run: |
+          [ -n "$RELAY" ] || exit 0
+          H=${RELAY#https://} perl -pi -e 's/\Q$ENV{H}\E/relay/g' *.txt 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-shots
+          path: |
+            shots
+            *.txt
+            !id.txt

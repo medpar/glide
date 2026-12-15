@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/target/
+# macOS / Xcode
+.DS_Store
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+apps/mac/Glide.xcodeproj/
+apps/mac/Frameworks/
+*.xcarchive
+# Node / Cloudflare
+node_modules/
+.wrangler/
+.dev.vars
+# Secrets & local artefacts
+*.p12
+*.pem
+*.key
+secrets/
+dist/
+*.log
+
+# Release binaries (published by scripts/release.sh, not committed)
+server/public/dl/

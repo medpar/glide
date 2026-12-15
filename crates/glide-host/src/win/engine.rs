@@ -1,0 +1,709 @@
+//! The Windows media engine: capture, convert, encode, inject input, sync the
+//! clipboard. Runs inside the agent process (or in-process with --console).
+
+use super::capture::{Capturer, Converter, Grab, Readback};
+use super::clipboard::Clipboard;
+use super::input::Injector;
+use super::mft::MfEncoder;
+use super::{cursor, desktop, display};
+use crate::engine::{AgentCmd, AgentEvent, Pacer};
+use crate::h264::{SoftEncoder, bgra_to_i420};
+use anyhow::Result;
+use glide_core::*;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+use tracing::{info, warn};
+
+pub type Emit = Arc<dyn Fn(AgentEvent) + Send + Sync>;
+
+enum Pipeline {
+    Hw { conv: Converter, enc: MfEncoder },
+    Sw { readback: Readback, enc: SoftEncoder, y: Vec<u8>, u: Vec<u8>, v: Vec<u8> },
+}
+
+impl Pipeline {
+    fn name(&self) -> String {
+        match self {
+            Pipeline::Hw { enc, .. } => format!("{} ({:?})", enc.name, enc.codec),
+            Pipeline::Sw { .. } => "OpenH264 (software)".into(),
+        }
+    }
+    /// The frame rate the encoder was set up for (`asked` unless it refused).
+    fn fps(&self, asked: u32) -> u32 {
+        match self {
+            Pipeline::Hw { enc, .. } => enc.fps,
+            Pipeline::Sw { .. } => asked,
+        }
+    }
+    fn codec(&self) -> Codec {
+        match self {
+            Pipeline::Hw { enc, .. } => enc.codec,
+            Pipeline::Sw { .. } => Codec::H264,
+        }
+    }
+    fn set_bitrate(&mut self, kbps: u32) {
+        match self {
+            Pipeline::Hw { enc, .. } => enc.set_bitrate(kbps),
+            Pipeline::Sw { enc, .. } => enc.set_bitrate(kbps),
+        }
+    }
+}
+
+fn build_pipeline(cap: &Capturer, codecs: &[Codec], fps: u32, kbps: u32, software: bool) -> Result<Pipeline> {
+    let (w, h) = (cap.width & !1, cap.height & !1);
+    if !software && std::env::var_os("GLIDE_SOFTWARE").is_none() {
+        let mut order: Vec<Codec> = codecs.to_vec();
+        if !order.contains(&Codec::H264) {
+            order.push(Codec::H264);
+        }
+        for codec in order {
+            let conv = match Converter::new(&cap.device, &cap.context, &cap.frame, cap.width, cap.height, w, h) {
+                Ok(c) => c,
+                Err(e) => {
+                    info!("GPU conversion unavailable: {e:#}");
+                    break;
+                }
+            };
+            let made = MfEncoder::new(&cap.device, codec, w, h, fps, kbps).or_else(|e| {
+                if fps <= 60 {
+                    return Err(e);
+                }
+                info!("hardware {codec:?} encoder at {fps} fps: {e:#}; trying 60");
+                MfEncoder::new(&cap.device, codec, w, h, 60, kbps)
+            });
+            match made {
+                Ok(enc) => return Ok(Pipeline::Hw { conv, enc }),
+                Err(e) => info!("no hardware {codec:?} encoder: {e:#}"),
+            }
+        }
+    }
+    let enc = SoftEncoder::new(w as usize, h as usize, kbps, fps as f32)?;
+    Ok(Pipeline::Sw {
+        readback: Readback::new(&cap.device, cap.width, cap.height)?,
+        enc,
+        y: vec![0; (w * h) as usize],
+        u: vec![128; (w * h / 4) as usize],
+        v: vec![128; (w * h / 4) as usize],
+    })
+}
+
+fn encode(p: &mut Pipeline, cap: &Capturer, key: bool) -> Result<Option<(Vec<u8>, bool)>> {
+    match p {
+        Pipeline::Hw { conv, enc } => {
+            let nv12 = conv.convert()?;
+            enc.encode(&nv12, key)
+        }
+        Pipeline::Sw { readback, enc, y, u, v } => {
+            let (w, h) = (enc.width, enc.height);
+            readback.read(&cap.context, &cap.frame, |bgra, pitch| bgra_to_i420(bgra, pitch, w, h, y, u, v))?;
+            if key {
+                enc.force_keyframe();
+            }
+            let (data, k) = enc.encode(y, u, v, (w, w / 2, w / 2))?;
+            Ok((!data.is_empty()).then_some((data, k)))
+        }
+    }
+}
+
+pub fn host_info() -> HostInfo {
+    let session = desktop::current_session();
+    let os = os_name();
+    HostInfo {
+        name: crate::server::host_name(),
+        user: desktop::session_user(session),
+        os,
+        version: VERSION.into(),
+        displays: super::capture::display_infos(),
+        active_display: 0,
+        desktop: desktop::state(),
+    }
+}
+
+pub fn os_name() -> String {
+    use windows::Win32::System::Registry::*;
+    use windows::core::w;
+    let read = |name: windows::core::PCWSTR| -> Option<String> {
+        let mut buf = [0u16; 128];
+        let mut size = (buf.len() * 2) as u32;
+        unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+                name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut _),
+                Some(&mut size),
+            )
+            .ok()
+            .ok()?;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        Some(String::from_utf16_lossy(&buf[..len]))
+    };
+    let product = read(w!("ProductName")).unwrap_or_else(|| "Windows".into());
+    let build: u32 = read(w!("CurrentBuildNumber")).and_then(|b| b.parse().ok()).unwrap_or(0);
+    // ProductName still says "Windows 10" on Windows 11.
+    let product = if build >= 22000 { product.replace("Windows 10", "Windows 11") } else { product };
+    match read(w!("DisplayVersion")) {
+        Some(v) => format!("{product} {v}"),
+        None => product,
+    }
+}
+
+/// The input thread's queue, shared with the pipe reader so key presses and
+/// mouse moves go straight to the injector instead of waiting for the capture
+/// loop, which can sit in a grab for up to 12 ms while the screen is still.
+static INPUT: std::sync::Mutex<Option<Sender<InputCmd>>> = std::sync::Mutex::new(None);
+
+/// Hands an input event straight to the input thread. False while it isn't
+/// running yet; the event then goes through the capture loop.
+pub fn send_input_direct(e: &InputEvent) -> bool {
+    INPUT.lock().unwrap().as_ref().is_some_and(|tx| tx.send(InputCmd::Event(e.clone())).is_ok())
+}
+
+/// Input runs on its own thread so a slow encode never delays a keystroke.
+fn spawn_input(rect: windows::Win32::Foundation::RECT) -> Sender<InputCmd> {
+    let (tx, rx) = channel::<InputCmd>();
+    std::thread::Builder::new()
+        .name("input".into())
+        .spawn(move || {
+            desktop::attach_input_desktop();
+            let mut inj = Injector::new(rect);
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    InputCmd::Event(e) => inj.handle(e),
+                    InputCmd::Rect(r) => inj.set_rect(r),
+                    InputCmd::Unlock(secret) => {
+                        desktop::attach_input_desktop();
+                        info!("unlock: desktop {:?} ({:?})", desktop::state(), desktop::input_desktop_name());
+                        if desktop::state() == DesktopState::Locked {
+                            // The service has just sent Ctrl+Alt+Del. Ctrl also lifts the
+                            // lock curtain where Ctrl+Alt+Del isn't required.
+                            std::thread::sleep(Duration::from_millis(1200));
+                            desktop::attach_input_desktop();
+                            inj.tap(0x1D);
+                            std::thread::sleep(Duration::from_millis(700));
+                            desktop::attach_input_desktop();
+                            info!("unlock: typing on {:?}", desktop::input_desktop_name());
+                            inj.type_keys(&secret);
+                            // A Windows Hello PIN signs in by itself: press Enter only if
+                            // still locked, so it never lands in an app on the desktop.
+                            std::thread::sleep(Duration::from_millis(900));
+                            if desktop::state() == DesktopState::Locked {
+                                desktop::attach_input_desktop();
+                                inj.tap(0x1C);
+                            }
+                            std::thread::sleep(Duration::from_millis(3000));
+                            info!("unlock: desktop now {:?}", desktop::state());
+                        }
+                    }
+                    InputCmd::Stop => {
+                        inj.release_all();
+                        break;
+                    }
+                }
+            }
+        })
+        .ok();
+    tx
+}
+
+enum InputCmd {
+    Event(InputEvent),
+    Rect(windows::Win32::Foundation::RECT),
+    Unlock(String),
+    Stop,
+}
+
+/// Once the picture stops changing, it is sent again with more detail a few
+/// times, so text ends up as sharp as on the PC itself.
+fn refine_after(passes: u32) -> Option<Duration> {
+    match passes {
+        0 => Some(Duration::from_millis(150)),
+        1 => Some(Duration::from_millis(450)),
+        2 => Some(Duration::from_millis(1200)),
+        _ => None,
+    }
+}
+
+/// Where the picture comes from after fitting the PC to the Mac's screen.
+#[derive(PartialEq)]
+enum Fit {
+    /// A virtual monitor of exactly that size; the PC's own screens are off.
+    Virtual,
+    /// The PC's own screen, switched to the closest mode of the same shape.
+    Own,
+}
+
+fn fit_size(w: u32, h: u32) -> (u32, u32) {
+    (w.clamp(640, 7680) & !1, h.clamp(480, 4320) & !1)
+}
+
+/// The virtual monitor's refresh rate for a viewer that shows `max_fps`:
+/// 120 Hz for a ProMotion Mac, 60 Hz otherwise.
+fn refresh_for(max_fps: u8) -> u32 {
+    if max_fps > 60 { 120 } else { 60 }
+}
+
+fn fit_to(w: u32, h: u32, display_id: u32, hz: u32) -> Fit {
+    let (w, h) = fit_size(w, h);
+    // Changing displays needs the desktop in front (the lock screen's too).
+    desktop::attach_input_desktop();
+    if super::vdisplay::installed() {
+        match super::vdisplay::show(w, h, hz) {
+            Ok(_) => return Fit::Virtual,
+            Err(e) => warn!("virtual display: {e:#}"),
+        }
+    }
+    if let Some(d) = super::capture::outputs().ok().and_then(|l| l.into_iter().nth(display_id as usize)) {
+        let name = String::from_utf16_lossy(&d.desc.DeviceName).trim_end_matches('\0').to_string();
+        display::set_resolution(&name, w, h);
+    }
+    Fit::Own
+}
+
+pub fn run(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        windows::Win32::Media::timeBeginPeriod(1);
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    desktop::attach_input_desktop();
+    desktop::keep_awake(true);
+    let result = run_inner(cmds, emit);
+    desktop::keep_awake(false);
+    // The virtual display stays on for a moment in case the Mac reconnects;
+    // the service switches it off (AgentBackend::session_ended).
+    display::restore(None);
+    result
+}
+
+fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
+    let mut params: Option<StartParams> = None;
+    let mut display_id = 0u32;
+    let mut cap: Option<Capturer> = None;
+    let mut pipe: Option<Pipeline> = None;
+    let mut pacer = Pacer::new(0);
+    let mut frame_id = 0u32;
+    let mut want_key = true;
+    let mut dirty = false;
+    let mut last_change = Instant::now();
+    let mut refines = 0u32;
+    let mut last_encode = Instant::now() - Duration::from_secs(1);
+    let mut sent_shapes: HashSet<u64> = HashSet::new();
+    let mut last_cursor: Option<(u64, bool)> = None;
+    let mut info = host_info();
+    let mut last_poll = Instant::now();
+    let mut stats_at = Instant::now();
+    let (mut s_frames, mut s_bytes, mut s_enc) = (0u32, 0usize, 0u64);
+    let mut clipboard_mode = ClipboardMode::Bidirectional;
+    let clip_mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let clip_emit = emit.clone();
+    let cm = clip_mode.clone();
+    let clipboard: Option<Clipboard> = super::clipboard::spawn(move |items| {
+        if cm.load(std::sync::atomic::Ordering::Relaxed) & 2 == 0 {
+            clip_emit(AgentEvent::Clipboard(items));
+        }
+    });
+    let mut input: Option<Sender<InputCmd>> = None;
+    // An unlock that arrives before the first frame waits for the input thread.
+    let mut pending_unlock: Option<String> = None;
+    let mut virtual_on = false;
+    // Size the virtual display was last set to.
+    let mut fitted: Option<(u32, u32)> = None;
+    // Re-fits of the virtual display for the size last fitted.
+    let mut refit_for: Option<(u32, u32)> = None;
+    let mut refits: Vec<Instant> = Vec::new();
+    let mut headless_tried = false;
+    let mut lost_since: Option<Instant> = None;
+    let mut audio: Option<super::audio::AudioStream> = None;
+    // A hardware encoder that keeps failing (driver trouble) is dropped in
+    // favour of the software one until the agent restarts.
+    let mut hw_failures: Vec<Instant> = Vec::new();
+    let mut software_only = false;
+    // The viewer asks for a keyframe when it cannot decode. If it keeps asking
+    // while the hardware encoder is in use, its output is not decodable there.
+    let mut key_requests: Vec<Instant> = Vec::new();
+
+    loop {
+        // ---- commands ----
+        let wait = if params.is_none() {
+            Duration::from_millis(500)
+        } else if cap.is_some() && !pacer.may_send() {
+            Duration::from_millis(3)
+        } else {
+            Duration::ZERO
+        };
+        let first = if wait.is_zero() {
+            cmds.try_recv().ok()
+        } else {
+            match cmds.recv_timeout(wait) {
+                Ok(c) => Some(c),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        };
+        let mut stop = false;
+        for cmd in first.into_iter().chain(std::iter::from_fn(|| cmds.try_recv().ok())) {
+            match cmd {
+                AgentCmd::Start(p) => {
+                    audio = (p.sound == SoundMode::OnThisMac).then(|| super::audio::AudioStream::start(emit.clone()));
+                    pacer = Pacer::new(p.max_bitrate_kbps);
+                    display_id = p.display.unwrap_or(0);
+                    clipboard_mode = p.clipboard;
+                    match p.resolution {
+                        Some((w, h)) => {
+                            virtual_on = fit_to(w, h, display_id, refresh_for(p.max_fps)) == Fit::Virtual;
+                            fitted = virtual_on.then(|| fit_size(w, h));
+                            if virtual_on {
+                                display_id = 0;
+                            }
+                        }
+                        None if super::vdisplay::is_on() => {
+                            super::vdisplay::hide();
+                            virtual_on = false;
+                        }
+                        None => {}
+                    }
+                    params = Some(p);
+                    cap = None;
+                    pipe = None;
+                    want_key = true;
+                    sent_shapes.clear();
+                    last_cursor = None;
+                }
+                AgentCmd::Input(e) => {
+                    if let Some(tx) = &input {
+                        let _ = tx.send(InputCmd::Event(e));
+                    }
+                }
+                AgentCmd::Ack { id } => {
+                    if let Some(k) = pacer.on_ack(id, now_us()) {
+                        if let Some(p) = &mut pipe {
+                            p.set_bitrate(k);
+                        }
+                    }
+                }
+                AgentCmd::RequestKeyframe => {
+                    want_key = true;
+                    if matches!(pipe, Some(Pipeline::Hw { .. })) && !software_only {
+                        key_requests.retain(|t| t.elapsed() < Duration::from_secs(10));
+                        key_requests.push(Instant::now());
+                        if key_requests.len() >= 8 {
+                            warn!("the viewer keeps failing to decode the hardware encoder's output; switching to software");
+                            software_only = true;
+                            cap = None;
+                            pipe = None;
+                        }
+                    }
+                }
+                AgentCmd::SelectDisplay(id) => {
+                    // The virtual monitor is the only screen while it is on.
+                    if id != display_id && !virtual_on {
+                        display_id = id;
+                        cap = None;
+                        pipe = None;
+                        want_key = true;
+                    }
+                }
+                AgentCmd::SetResolution { id, width, height } => {
+                    let size = fit_size(width, height);
+                    if virtual_on && fitted == Some(size) && cap.as_ref().map_or(true, |c| (c.width, c.height) == size) {
+                        continue;
+                    }
+                    let hz = params.as_ref().map_or(60, |p| refresh_for(p.max_fps));
+                    let on = fit_to(width, height, if virtual_on { 0 } else { id }, hz) == Fit::Virtual;
+                    fitted = on.then(|| fit_size(width, height));
+                    if on || virtual_on {
+                        virtual_on = on;
+                        display_id = 0;
+                        cap = None;
+                        pipe = None;
+                        want_key = true;
+                    }
+                }
+                AgentCmd::RestoreResolution { id } => {
+                    if virtual_on {
+                        super::vdisplay::hide();
+                        virtual_on = false;
+                        fitted = None;
+                        display_id = 0;
+                        cap = None;
+                        pipe = None;
+                        want_key = true;
+                    } else if let Some(d) = super::capture::outputs().ok().and_then(|l| l.into_iter().nth(id as usize)) {
+                        let name = String::from_utf16_lossy(&d.desc.DeviceName).trim_end_matches('\0').to_string();
+                        display::restore(Some(&name));
+                    }
+                }
+                AgentCmd::Clipboard(items) => {
+                    if clipboard_mode.to_remote() {
+                        if let Some(c) = &clipboard {
+                            c.set(items);
+                        }
+                    }
+                }
+                AgentCmd::SetClipboardMode(m) => clipboard_mode = m,
+                AgentCmd::SetAudio(m) => {
+                    if (m == SoundMode::OnThisMac) != audio.is_some() {
+                        audio = (m == SoundMode::OnThisMac).then(|| super::audio::AudioStream::start(emit.clone()));
+                    }
+                }
+                AgentCmd::SetMaxBitrate(k) => pacer.max_kbps = k.max(1000),
+                AgentCmd::SetPath(direct) => {
+                    pacer.set_direct(direct);
+                    if let Some(p) = &mut pipe {
+                        p.set_bitrate(pacer.target_kbps);
+                    }
+                }
+                AgentCmd::Unlock(secret) => match &input {
+                    Some(tx) => {
+                        let _ = tx.send(InputCmd::Unlock(secret));
+                    }
+                    None => pending_unlock = Some(secret),
+                },
+                AgentCmd::SecureAttention => desktop::send_sas(),
+                AgentCmd::Shutdown => stop = true,
+            }
+        }
+        clip_mode.store(if clipboard_mode.to_local() { 0 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+        if stop {
+            break;
+        }
+        let Some(p) = params.clone() else { continue };
+        let fps = (p.max_fps as u32).clamp(10, 120);
+        pacer.set_fps(fps);
+
+        // ---- capture setup ----
+        if cap.is_none() {
+            desktop::attach_input_desktop();
+            match Capturer::new(display_id) {
+                Ok(c) => {
+                    let scale = super::capture::outputs()
+                        .ok()
+                        .and_then(|l| l.into_iter().nth(display_id as usize))
+                        .map(|o| display::scale_percent(o.desc.Monitor))
+                        .unwrap_or(100);
+                    info!("capturing {} at {}x{} ({scale}%){}", c.device_name, c.width, c.height, if virtual_on { ", virtual" } else { "" });
+                    if let (true, Some((fw, fh))) = (virtual_on, fitted) {
+                        if (c.width, c.height) != (fw, fh) {
+                            // Windows put another mode back on its own (seen as the
+                            // lock screen comes up): fit the Mac's size again.
+                            if refit_for != fitted {
+                                refit_for = fitted;
+                                refits.clear();
+                            }
+                            refits.retain(|t| t.elapsed() < Duration::from_secs(10));
+                            if refits.len() < 3 {
+                                refits.push(Instant::now());
+                                info!("virtual display went to {}x{} on its own; back to {fw}x{fh}", c.width, c.height);
+                                drop(c);
+                                if fit_to(fw, fh, 0, refresh_for(p.max_fps)) == Fit::Virtual {
+                                    continue;
+                                }
+                                virtual_on = false;
+                                fitted = None;
+                                continue;
+                            }
+                        }
+                    }
+                    match build_pipeline(&c, &p.codecs, fps, pacer.target_kbps, software_only) {
+                        Ok(pl) => {
+                            info!("encoder: {}", pl.name());
+                            pipe = Some(pl);
+                        }
+                        Err(e) => {
+                            warn!("no encoder: {e:#}");
+                            emit(AgentEvent::Exited(format!("encoder: {e}")));
+                            return Ok(());
+                        }
+                    }
+                    match &input {
+                        Some(tx) => {
+                            let _ = tx.send(InputCmd::Rect(c.rect));
+                        }
+                        None => {
+                            input = Some(spawn_input(c.rect));
+                            *INPUT.lock().unwrap() = input.clone();
+                        }
+                    }
+                    if let (Some(secret), Some(tx)) = (pending_unlock.take(), &input) {
+                        let _ = tx.send(InputCmd::Unlock(secret));
+                    }
+                    info = host_info();
+                    info.active_display = display_id;
+                    emit(AgentEvent::HostInfo(info.clone()));
+                    cap = Some(c);
+                    want_key = true;
+                    dirty = true;
+                    lost_since = None;
+                }
+                Err(e) => {
+                    if lost_since.is_none() {
+                        warn!("capture unavailable: {e:#}");
+                        lost_since = Some(Instant::now());
+                    }
+                    // No screen at all (lid closed, no monitor): the virtual one
+                    // is the only way to show anything.
+                    if !virtual_on && !headless_tried && lost_since.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) {
+                        headless_tried = true;
+                        if super::capture::outputs().is_ok_and(|l| l.is_empty()) {
+                            let (w, h) = p.resolution.unwrap_or((1920, 1080));
+                            info!("no screen is on; using the virtual display");
+                            if fit_to(w, h, 0, refresh_for(p.max_fps)) == Fit::Virtual {
+                                virtual_on = true;
+                                fitted = Some(fit_size(w, h));
+                                display_id = 0;
+                                continue;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+            }
+        }
+
+        // ---- grab ----
+        let now = Instant::now();
+        let refine_due = !dirty && refine_after(refines).is_some_and(|d| now.duration_since(last_change) > d);
+        let pending = dirty || want_key || refine_due;
+        let timeout = if pending || !pacer.may_send() { 0 } else { 12 };
+        let c = cap.as_mut().unwrap();
+        match c.grab(timeout) {
+            Ok(Grab::Frame) => {
+                dirty = true;
+                last_change = Instant::now();
+                refines = 0;
+            }
+            Ok(Grab::Idle) => {}
+            Ok(Grab::Lost) | Err(_) => {
+                cap = None;
+                pipe = None;
+                continue;
+            }
+        }
+        // ---- cursor ----
+        if c.pointer.shape_changed || last_cursor.map(|l| l.1) != Some(c.pointer.visible) {
+            c.pointer.shape_changed = false;
+            if let Some(shape) = &c.pointer.shape {
+                let id = cursor::shape_id(shape);
+                let first = sent_shapes.insert(id);
+                if last_cursor != Some((id, c.pointer.visible)) {
+                    emit(AgentEvent::Cursor { id, visible: c.pointer.visible, shape: first.then(|| shape.clone()) });
+                    last_cursor = Some((id, c.pointer.visible));
+                }
+            }
+        }
+
+        // ---- encode ----
+        let now = Instant::now();
+        let refine_due = !dirty && refine_after(refines).is_some_and(|d| now.duration_since(last_change) > d);
+        if !(dirty || want_key || refine_due) || !pacer.may_send() {
+            maintenance(&mut last_poll, &mut info, display_id, &emit);
+            continue;
+        }
+        let pace = pipe.as_ref().map_or(fps, |p| p.fps(fps));
+        if now.duration_since(last_encode) < Duration::from_micros(1_000_000 / pace as u64) && !want_key {
+            continue;
+        }
+        let refine = refine_due && !dirty;
+        let pl = pipe.as_mut().unwrap();
+        if refine {
+            refines += 1;
+            pl.set_bitrate((pacer.target_kbps * 4).min(pacer.max_kbps * 2));
+        }
+        let capture_us = now_us();
+        let t0 = Instant::now();
+        let key = want_key;
+        let result = encode(pl, c, key);
+        if refine {
+            pl.set_bitrate(pacer.target_kbps);
+        }
+        match result {
+            Ok(Some((data, is_key))) => {
+                want_key = false;
+                dirty = false;
+                last_encode = now;
+                let encode_us = t0.elapsed().as_micros() as u32;
+                let mut flags = if is_key { video_flags::KEYFRAME } else { 0 };
+                if refine {
+                    flags |= video_flags::REFINE;
+                }
+                let header = VideoHeader {
+                    frame_id,
+                    flags,
+                    codec: pl.codec(),
+                    width: (c.width & !1) as u16,
+                    height: (c.height & !1) as u16,
+                    capture_us,
+                    encode_us,
+                };
+                pacer.on_sent(frame_id, now_us(), data.len());
+                frame_id = frame_id.wrapping_add(1);
+                s_frames += 1;
+                s_bytes += data.len();
+                s_enc += encode_us as u64;
+                emit(AgentEvent::video(&header, data));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!("encode failed: {e:#}");
+                if matches!(pipe, Some(Pipeline::Hw { .. })) {
+                    hw_failures.retain(|t| t.elapsed() < Duration::from_secs(60));
+                    hw_failures.push(Instant::now());
+                    if hw_failures.len() >= 3 && !software_only {
+                        warn!("hardware encoder keeps failing; switching to software");
+                        software_only = true;
+                    }
+                }
+                cap = None;
+                pipe = None;
+                want_key = true;
+                continue;
+            }
+        }
+        if stats_at.elapsed() >= Duration::from_secs(1) {
+            let secs = stats_at.elapsed().as_secs_f32();
+            emit(AgentEvent::Stats(HostStats {
+                fps: s_frames as f32 / secs,
+                bitrate_kbps: (s_bytes as f32 * 8.0 / 1000.0 / secs) as u32,
+                target_kbps: pacer.target_kbps,
+                encode_ms: if s_frames > 0 { s_enc as f32 / s_frames as f32 / 1000.0 } else { 0.0 },
+                encoder: pipe.as_ref().map(|p| p.name()).unwrap_or_default(),
+                width: c.width,
+                height: c.height,
+            }));
+            stats_at = Instant::now();
+            (s_frames, s_bytes, s_enc) = (0, 0, 0);
+        }
+        maintenance(&mut last_poll, &mut info, display_id, &emit);
+    }
+    *INPUT.lock().unwrap() = None;
+    if let Some(tx) = input {
+        let _ = tx.send(InputCmd::Stop);
+    }
+    Ok(())
+}
+
+/// Twice a second: notice lock/unlock and display changes.
+fn maintenance(last: &mut Instant, info: &mut HostInfo, display_id: u32, emit: &Emit) {
+    if last.elapsed() < Duration::from_millis(500) {
+        return;
+    }
+    *last = Instant::now();
+    let state = desktop::state();
+    let displays = super::capture::display_infos();
+    if state != info.desktop || displays.len() != info.displays.len() {
+        info.desktop = state;
+        info.displays = displays;
+        info.active_display = display_id;
+        info.user = desktop::session_user(desktop::current_session());
+        emit(AgentEvent::HostInfo(info.clone()));
+    }
+}

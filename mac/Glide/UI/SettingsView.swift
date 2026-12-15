@@ -1,0 +1,154 @@
+import Sparkle
+import SwiftUI
+
+struct SettingsView: View {
+    let updater: SPUUpdater?
+
+    var body: some View {
+        TabView {
+            GeneralSettings(updater: updater)
+                .tabItem { Label("General", systemImage: "gearshape") }
+            KeyboardSettings()
+                .tabItem { Label("Keyboard", systemImage: "keyboard") }
+            AdvancedSettings()
+                .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+        }
+        .frame(width: 520)
+    }
+}
+
+private struct GeneralSettings: View {
+    let updater: SPUUpdater?
+    @State private var deviceName = Prefs.deviceName
+    @AppStorage("showThumbnails") private var showThumbnails = true
+    @State private var autoUpdate = true
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Mac name", text: $deviceName)
+                    .onSubmit { Prefs.deviceName = deviceName }
+                    .onChange(of: deviceName) { _, v in Prefs.deviceName = v }
+            } footer: {
+                Text("How this Mac appears in Glide on your PCs.").foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Show screenshots in thumbnails", isOn: $showThumbnails)
+            }
+            Section {
+                Toggle("Install updates automatically", isOn: $autoUpdate)
+                    .onChange(of: autoUpdate) { _, v in
+                        updater?.automaticallyChecksForUpdates = v
+                        updater?.automaticallyDownloadsUpdates = v
+                    }
+                LabeledContent("Version \(Bundle.main.shortVersion)") {
+                    Button("Check Now") { updater?.checkForUpdates() }
+                        .disabled(updater == nil)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(NoInitialFocus())
+        .onAppear {
+            autoUpdate = updater?.automaticallyDownloadsUpdates ?? true
+        }
+    }
+}
+
+/// Settings opens with nothing focused; macOS would otherwise select the Mac
+/// name as soon as the window appears.
+private struct NoInitialFocus: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            for delay in [0.0, 0.15] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak window] in
+                    if let window, window.firstResponder is NSText { window.makeFirstResponder(nil) }
+                }
+            }
+        }
+    }
+}
+
+private struct KeyboardSettings: View {
+    @State private var mode = Prefs.keyboardMode
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Keyboard", selection: $mode) {
+                    ForEach(KeyboardMode.allCases) { m in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.title)
+                            Text(m.detail).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        .tag(m)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .onChange(of: mode) { _, v in
+                    Prefs.keyboardMode = v
+                    NotificationCenter.default.post(name: .glideKeyboardModeChanged, object: nil)
+                }
+            }
+            Section {
+                LabeledContent("Ctrl+Alt+Del", value: "⌃⌥⌦")
+                LabeledContent("Windows key", value: mode == .mac ? "⌘ on its own" : "⌘")
+                LabeledContent("Full screen", value: "⌃⌘F")
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct AdvancedSettings: View {
+    @State private var hevc = Prefs.preferHEVC
+    @State private var direct = Prefs.allowDirect
+    @State private var bitrate = Prefs.maxBitrateKbps
+    @State private var relay = Prefs.relay
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Use HEVC when the PC supports it", isOn: $hevc)
+                    .onChange(of: hevc) { _, v in Prefs.preferHEVC = v }
+                    .disabled(!VideoDecoder.hevcSupported)
+                Picker("Bandwidth limit", selection: $bitrate) {
+                    Text("Automatic").tag(0)
+                    Text("5 Mbps").tag(5_000)
+                    Text("10 Mbps").tag(10_000)
+                    Text("20 Mbps").tag(20_000)
+                    Text("50 Mbps").tag(50_000)
+                }
+                .onChange(of: bitrate) { _, v in Prefs.maxBitrateKbps = v }
+            } footer: {
+                Text("HEVC keeps text sharper at the same bandwidth. Changes apply to new connections.").foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Allow direct connections", isOn: $direct)
+                    .onChange(of: direct) { _, v in Prefs.allowDirect = v }
+                TextField("Relay", text: $relay)
+                    .onSubmit { Prefs.relay = relay }
+                    .onChange(of: relay) { _, v in Prefs.relay = v }
+            } footer: {
+                Text("Glide connects to the PC directly when the network allows it and uses the relay otherwise.").foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension Bundle {
+    var shortVersion: String { infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0" }
+}
+
+extension Notification.Name {
+    static let glideKeyboardModeChanged = Notification.Name("glideKeyboardModeChanged")
+}

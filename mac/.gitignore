@@ -1,0 +1,4 @@
+build/
+Vendor/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/

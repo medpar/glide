@@ -1,0 +1,99 @@
+//! Glide core: protocol, end-to-end crypto, relay + direct (QUIC) transports and
+//! the authentication / pairing handshake shared by the Mac client and the
+//! Windows host.
+
+pub mod audio;
+pub mod auth;
+pub mod crypto;
+pub mod p2p;
+pub mod proto;
+pub mod relay;
+pub mod session;
+pub mod stun;
+pub mod ws;
+
+pub use proto::*;
+
+use std::sync::OnceLock;
+
+/// Release version; `GLIDE_VERSION` at build time overrides it (update tests).
+pub const VERSION: &str = match option_env!("GLIDE_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// First release whose PC understands `OpenTunnel` (SSH through Glide).
+pub const TUNNELS_SINCE: &str = "1.1.0";
+
+/// True when dotted version `v` is `min` or later ("1.10.0" > "1.9.2").
+/// Anything after a '-' or '+' is ignored; a part that isn't a number counts as 0.
+pub fn version_at_least(v: &str, min: &str) -> bool {
+    fn parts(v: &str) -> Vec<u64> {
+        let core = v.trim().trim_start_matches('v');
+        let core = core.split(['-', '+']).next().unwrap_or("");
+        core.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+    }
+    let (a, b) = (parts(v), parts(min));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    true
+}
+
+/// Default rendezvous / relay endpoint, from `GLIDE_RELAY_URL` at build time
+/// (`scripts/release.sh` sets it to your relay). Overridable at runtime.
+pub const DEFAULT_RELAY: &str = match option_env!("GLIDE_RELAY_URL") {
+    Some(u) => u,
+    None => "https://relay.invalid",
+};
+
+/// Monotonic microseconds on a clock shared by every process on the machine
+/// (time since boot), so the service and its session agent agree.
+#[cfg(windows)]
+pub fn now_us() -> u64 {
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    static FREQ: OnceLock<i64> = OnceLock::new();
+    let freq = *FREQ.get_or_init(|| {
+        let mut f = 0i64;
+        unsafe { let _ = QueryPerformanceFrequency(&mut f); }
+        f.max(1)
+    });
+    let mut c = 0i64;
+    unsafe { let _ = QueryPerformanceCounter(&mut c); }
+    ((c as i128) * 1_000_000 / freq as i128) as u64
+}
+
+/// Monotonic microseconds on a clock shared by every process on the machine.
+#[cfg(not(windows))]
+pub fn now_us() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1_000
+}
+
+/// Install the ring crypto provider for rustls (idempotent).
+pub fn install_crypto_provider() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_at_least;
+
+    #[test]
+    fn compares_versions() {
+        assert!(version_at_least("1.1.0", "1.1.0"));
+        assert!(version_at_least("1.10.0", "1.9.9"));
+        assert!(version_at_least("2.0", "1.1.0"));
+        assert!(!version_at_least("1.0.9", "1.1.0"));
+        assert!(!version_at_least("", "1.1.0"));
+        assert!(version_at_least("1.1.0-beta", "1.1.0"));
+    }
+}
