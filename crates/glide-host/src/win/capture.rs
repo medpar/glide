@@ -270,8 +270,8 @@ pub fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, bind:
     t.context("CreateTexture2D")
 }
 
-/// BGRA -> NV12 on the GPU with the fixed-function video processor, with
-/// optional scaling. Output is BT.709 (full range 0..255 or studio 16..235).
+/// BGRA -> NV12 (8-bit) or P010 (10-bit) on the GPU with the fixed-function
+/// video processor, with optional scaling. Output is BT.709 (full or studio).
 pub struct Converter {
     context: ID3D11DeviceContext,
     vdevice: ID3D11VideoDevice,
@@ -295,10 +295,12 @@ impl Converter {
         out_h: u32,
         fps: u32,
         full_range: bool,
+        ten_bit: bool,
     ) -> Result<Converter> {
         let vdevice: ID3D11VideoDevice = device.cast().context("no video device")?;
         let vcontext: ID3D11VideoContext = context.cast()?;
         let rate = fps.clamp(30, 240);
+        let out_fmt = if ten_bit { DXGI_FORMAT_P010 } else { DXGI_FORMAT_NV12 };
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: DXGI_RATIONAL { Numerator: rate, Denominator: 1 },
@@ -310,9 +312,9 @@ impl Converter {
             Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
         };
         let enumerator = unsafe { vdevice.CreateVideoProcessorEnumerator(&content)? };
-        let support = unsafe { enumerator.CheckVideoProcessorFormat(DXGI_FORMAT_NV12)? };
+        let support = unsafe { enumerator.CheckVideoProcessorFormat(out_fmt)? };
         if support & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0 {
-            bail!("video processor cannot output NV12");
+            bail!("video processor cannot output {}", if ten_bit { "P010" } else { "NV12" });
         }
         let processor = unsafe { vdevice.CreateVideoProcessor(&enumerator, 0)? };
         let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
@@ -325,8 +327,8 @@ impl Converter {
         let mut outputs = Vec::new();
         for _ in 0..4 {
             let bind = D3D11_BIND_RENDER_TARGET.0 as u32;
-            let tex = texture(device, out_w, out_h, DXGI_FORMAT_NV12, bind | 0x400 /* VIDEO_ENCODER */)
-                .or_else(|_| texture(device, out_w, out_h, DXGI_FORMAT_NV12, bind))?;
+            let tex = texture(device, out_w, out_h, out_fmt, bind | 0x400 /* VIDEO_ENCODER */)
+                .or_else(|_| texture(device, out_w, out_h, out_fmt, bind))?;
             let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 } },

@@ -48,9 +48,19 @@ final class Renderer {
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name: "glide_vertex")
         desc.fragmentFunction = library.makeFunction(name: "glide_fragment")
-        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        guard let pipeline = try? device.makeRenderPipelineState(descriptor: desc) else { return nil }
-        self.pipeline = pipeline
+        // 10-bit Metal output (bgr10a2Unorm) preserves 10-bit HEVC Main10 gradients
+        // cleanly through macOS color management on Liquid Retina XDR displays.
+        let pixelFormat: MTLPixelFormat
+        desc.colorAttachments[0].pixelFormat = .bgr10a2Unorm
+        if let p10 = try? device.makeRenderPipelineState(descriptor: desc) {
+            self.pipeline = p10
+            pixelFormat = .bgr10a2Unorm
+        } else {
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            guard let p8 = try? device.makeRenderPipelineState(descriptor: desc) else { return nil }
+            self.pipeline = p8
+            pixelFormat = .bgra8Unorm
+        }
         let sd = MTLSamplerDescriptor()
         sd.minFilter = .linear
         sd.magFilter = .linear
@@ -62,7 +72,7 @@ final class Renderer {
 
         layer = CAMetalLayer()
         layer.device = device
-        layer.pixelFormat = .bgra8Unorm
+        layer.pixelFormat = pixelFormat
         layer.framebufferOnly = true
         layer.isOpaque = true
         layer.maximumDrawableCount = 2
@@ -170,10 +180,15 @@ final class Renderer {
         let pb = frame.pixelBuffer
         let w = CVPixelBufferGetWidthOfPlane(pb, 0)
         let h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let pbFmt = CVPixelBufferGetPixelFormatType(pb)
+        let tenBit = (pbFmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
+                      pbFmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        let yFmt: MTLPixelFormat = tenBit ? .r16Unorm : .r8Unorm
+        let cFmt: MTLPixelFormat = tenBit ? .rg16Unorm : .rg8Unorm
         var yRef: CVMetalTexture?
         var cRef: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .r8Unorm, w, h, 0, &yRef)
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .rg8Unorm, w / 2, h / 2, 1, &cRef)
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, yFmt, w, h, 0, &yRef)
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, cFmt, w / 2, h / 2, 1, &cRef)
         guard let yRef, let cRef, let yTex = CVMetalTextureGetTexture(yRef), let cTex = CVMetalTextureGetTexture(cRef) else { return }
 
         // Aspect-fit the video into the drawable.
@@ -189,8 +204,44 @@ final class Renderer {
         var rect = SIMD4<Float>(
             Float(x0 / dw * 2 - 1), Float(1 - y0 / dh * 2),
             Float((x0 + fw) / dw * 2 - 1), Float(1 - (y0 + fh) / dh * 2))
-        // x,y: texel size; z: scale (output px per source px); w: 1.0 = full-range BT.709, 0.0 = studio range
-        var params = SIMD4<Float>(Float(1 / vw), Float(1 / vh), Float(scale), frame.fullRange ? 1.0 : 0.0)
+        // Precompute exact BT.709 range scalars on CPU (branchless in fragment shader).
+        // 10-bit P010 stores 10-bit values in the upper 10 bits of uint16 (v << 6).
+        let yMin: Float
+        let yScale: Float
+        let cMid: Float
+        let cScale: Float
+        if tenBit {
+            if frame.fullRange {
+                yMin = 0
+                yScale = 65535.0 / 65472.0
+                cMid = (512.0 * 64.0) / 65535.0
+                cScale = 65535.0 / 65472.0
+            } else {
+                yMin = (64.0 * 64.0) / 65535.0
+                yScale = 65535.0 / (876.0 * 64.0)
+                cMid = (512.0 * 64.0) / 65535.0
+                cScale = 65535.0 / (896.0 * 64.0)
+            }
+        } else if frame.fullRange {
+            yMin = 0
+            yScale = 1
+            cMid = 128.0 / 255.0
+            cScale = 1
+        } else {
+            yMin = 16.0 / 255.0
+            yScale = 255.0 / 219.0
+            cMid = 128.0 / 255.0
+            cScale = 255.0 / 224.0
+        }
+        var params = RenderParams(
+            texel: SIMD2<Float>(Float(1 / vw), Float(1 / vh)),
+            scale: Float(scale),
+            yMin: yMin,
+            yScale: yScale,
+            cMid: cMid,
+            cScale: cScale,
+            pad: 0
+        )
 
         let coversAll = x0 <= 0 && y0 <= 0 && (x0 + fw) >= dw && (y0 + fh) >= dh
         let pass = MTLRenderPassDescriptor()
@@ -206,7 +257,7 @@ final class Renderer {
         enc.setFragmentTexture(yTex, index: 0)
         enc.setFragmentTexture(cTex, index: 1)
         enc.setFragmentSamplerState(sampler, index: 0)
-        enc.setFragmentBytes(&params, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+        enc.setFragmentBytes(&params, length: MemoryLayout<RenderParams>.size, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         enc.endEncoding()
 
@@ -237,14 +288,35 @@ final class Renderer {
         }
     }
 
+    private struct RenderParams {
+        var texel: SIMD2<Float>
+        var scale: Float
+        var yMin: Float
+        var yScale: Float
+        var cMid: Float
+        var cScale: Float
+        var pad: Float
+    }
+
     // Catmull-Rom (9 bilinear taps) for luma when enlarging, 4-tap box when
-    // shrinking, MPEG-2 left-sited chroma alignment (+0.5 luma texel in X),
-    // BT.709 (full range or studio range) to sRGB.
+    // shrinking, joint-bilateral luma-guided upsampling for MPEG-2 left-sited
+    // 4:2:0 chroma (eliminates color bleeding on colored text and window edges),
+    // and branchless 8/10-bit BT.709 (full or studio range) to sRGB.
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
 
     struct VOut { float4 pos [[position]]; float2 uv; };
+
+    struct RenderParams {
+        float2 texel;
+        float scale;
+        float yMin;
+        float yScale;
+        float cMid;
+        float cScale;
+        float pad;
+    };
 
     vertex VOut glide_vertex(uint vid [[vertex_id]], constant float4 &r [[buffer(0)]]) {
         float2 p[4] = { float2(r.x, r.y), float2(r.z, r.y), float2(r.x, r.w), float2(r.z, r.w) };
@@ -282,22 +354,59 @@ final class Renderer {
         return r;
     }
 
+    // Joint-bilateral luma-guided 4:2:0 chroma upsampling for MPEG-2 left-sited
+    // chroma. Each of the 4 surrounding chroma samples is weighted by both spatial
+    // distance and how closely its co-located luma matches the current pixel's luma,
+    // snapping chroma cleanly to sharp text stems and UI borders without ringing.
+    static float2 chromaBilateral(texture2d<float> yTex, texture2d<float> cTex, sampler s, float2 uv, float2 texel, float y) {
+        float2 lumaSize = 1.0 / texel;
+        float2 chromaSize = lumaSize * 0.5;
+        float2 lumaCoord = uv * lumaSize;
+        float2 cPos = float2(lumaCoord.x * 0.5 + 0.25, lumaCoord.y * 0.5);
+        float2 baseIdx = floor(cPos - 0.5);
+        float2 f = cPos - (baseIdx + 0.5);
+
+        float2 c00 = (baseIdx + float2(0.5, 0.5)) / chromaSize;
+        float2 c10 = (baseIdx + float2(1.5, 0.5)) / chromaSize;
+        float2 c01 = (baseIdx + float2(0.5, 1.5)) / chromaSize;
+        float2 c11 = (baseIdx + float2(1.5, 1.5)) / chromaSize;
+
+        float2 y00 = (baseIdx * 2.0 + float2(0.5, 1.0)) * texel;
+        float2 y10 = (baseIdx * 2.0 + float2(2.5, 1.0)) * texel;
+        float2 y01 = (baseIdx * 2.0 + float2(0.5, 3.0)) * texel;
+        float2 y11 = (baseIdx * 2.0 + float2(2.5, 3.0)) * texel;
+
+        float d00 = y - yTex.sample(s, y00).r;
+        float d10 = y - yTex.sample(s, y10).r;
+        float d01 = y - yTex.sample(s, y01).r;
+        float d11 = y - yTex.sample(s, y11).r;
+
+        constexpr float k = 1600.0;
+        float w00 = (1.0 - f.x) * (1.0 - f.y) / (1.0 + d00 * d00 * k) + 1e-5;
+        float w10 = f.x * (1.0 - f.y) / (1.0 + d10 * d10 * k) + 1e-5;
+        float w01 = (1.0 - f.x) * f.y / (1.0 + d01 * d01 * k) + 1e-5;
+        float w11 = f.x * f.y / (1.0 + d11 * d11 * k) + 1e-5;
+
+        return (cTex.sample(s, c00).rg * w00 +
+                cTex.sample(s, c10).rg * w10 +
+                cTex.sample(s, c01).rg * w01 +
+                cTex.sample(s, c11).rg * w11) / (w00 + w10 + w01 + w11);
+    }
+
     fragment float4 glide_fragment(VOut in [[stage_in]],
                                    texture2d<float> yTex [[texture(0)]],
                                    texture2d<float> cTex [[texture(1)]],
                                    sampler s [[sampler(0)]],
-                                   constant float4 &p [[buffer(0)]]) {
-        float2 texel = p.xy;
-        float scale = p.z;
-        // D3D11 VideoProcessor outputs MPEG-2 left-sited 4:2:0 chroma: chroma sample i
-        // aligns with luma column 2i, so offset UV by +0.5 luma texel horizontally.
-        float2 cUV = float2(in.uv.x + 0.5 * texel.x, in.uv.y);
+                                   constant RenderParams &p [[buffer(0)]]) {
+        float2 texel = p.texel;
+        float scale = p.scale;
         float y;
         float2 c;
         if (scale > 1.01) {
             y = lumaCatmullRom(yTex, s, in.uv, texel);
-            c = cTex.sample(s, cUV).rg;
+            c = chromaBilateral(yTex, cTex, s, in.uv, texel, y);
         } else if (scale < 0.99) {
+            float2 cUV = float2(in.uv.x + 0.5 * texel.x, in.uv.y);
             float2 d = texel * (0.25 / scale);
             y = 0.25 * (yTex.sample(s, in.uv + float2(-d.x, -d.y)).r + yTex.sample(s, in.uv + float2(d.x, -d.y)).r +
                         yTex.sample(s, in.uv + float2(-d.x, d.y)).r + yTex.sample(s, in.uv + float2(d.x, d.y)).r);
@@ -305,18 +414,11 @@ final class Renderer {
                         cTex.sample(s, cUV + float2(-d.x, d.y)).rg + cTex.sample(s, cUV + float2(d.x, d.y)).rg);
         } else {
             y = yTex.sample(s, in.uv).r;
-            c = cTex.sample(s, cUV).rg;
+            c = chromaBilateral(yTex, cTex, s, in.uv, texel, y);
         }
-        float Y, Cb, Cr;
-        if (p.w > 0.5) {
-            Y = y;
-            Cb = c.x - (128.0 / 255.0);
-            Cr = c.y - (128.0 / 255.0);
-        } else {
-            Y = (y - 16.0 / 255.0) * (255.0 / 219.0);
-            Cb = (c.x - 128.0 / 255.0) * (255.0 / 224.0);
-            Cr = (c.y - 128.0 / 255.0) * (255.0 / 224.0);
-        }
+        float Y = (y - p.yMin) * p.yScale;
+        float Cb = (c.x - p.cMid) * p.cScale;
+        float Cr = (c.y - p.cMid) * p.cScale;
         float3 rgb = float3(
             Y + 1.57480 * Cr,
             Y - 0.187324 * Cb - 0.468124 * Cr,

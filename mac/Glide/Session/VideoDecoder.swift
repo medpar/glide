@@ -29,6 +29,7 @@ final class VideoDecoder {
     private var format: CMVideoFormatDescription?
     private var paramSets: [Data] = []
     private var codec: UInt32 = UInt32(GLIDE_CODEC_H264)
+    private var tenBit = false
     private var waitingForKeyframe = true
     private var lastKeyframeRequest: CFTimeInterval = 0
 
@@ -40,6 +41,7 @@ final class VideoDecoder {
         let arrival = CACurrentMediaTime()
         let isH264 = info.codec == UInt32(GLIDE_CODEC_H264)
         let fullRange = info.flags & UInt32(GLIDE_FRAME_FULL_RANGE) != 0
+        let tenBit = info.flags & UInt32(GLIDE_FRAME_TEN_BIT) != 0
         var params: [Data] = []
         var slices: [UnsafeBufferPointer<UInt8>] = []
         var totalLen = 0
@@ -81,6 +83,7 @@ final class VideoDecoder {
                 params: params,
                 isKey: isKey,
                 fullRange: fullRange,
+                tenBit: tenBit,
                 codec: codec,
                 frameID: frameID,
                 latency: latency,
@@ -125,14 +128,16 @@ final class VideoDecoder {
         params: [Data],
         isKey: Bool,
         fullRange: Bool,
+        tenBit: Bool,
         codec: UInt32,
         frameID: UInt32,
         latency: Double?,
         arrival: CFTimeInterval
     ) {
-        if codec != self.codec {
+        if codec != self.codec || tenBit != self.tenBit {
             invalidate()
             self.codec = codec
+            self.tenBit = tenBit
         }
         if !params.isEmpty && params != paramSets {
             guard let fmt = makeFormat(params, codec: codec) else {
@@ -156,7 +161,7 @@ final class VideoDecoder {
             requestKeyframe()
             return
         }
-        if session == nil && !createSession(format) {
+        if session == nil && !createSession(format, tenBit: tenBit) {
             requestKeyframe()
             return
         }
@@ -194,15 +199,24 @@ final class VideoDecoder {
         }
     }
 
-    private func createSession(_ format: CMVideoFormatDescription) -> Bool {
+    private func createSession(_ format: CMVideoFormatDescription, tenBit: Bool) -> Bool {
         let spec: [CFString: Any] = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true]
-        // Match the pixel buffer's declared range to the SPS VUI so VideoToolbox
-        // outputs raw decoded planes without any hidden range conversion; the
+        // Match the pixel buffer's declared bit depth and range to the SPS VUI so
+        // VideoToolbox outputs raw decoded planes without any hidden conversion; the
         // Metal shader applies the exact BT.709 matrix from `DecodedFrame.fullRange`.
         let spsFullRange = (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo) as? Bool) == true
-        let pixFmt = spsFullRange
-            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let spsBits = (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent) as? Int) ?? 8
+        let is10Bit = tenBit || spsBits >= 10
+        let pixFmt: OSType
+        if is10Bit {
+            pixFmt = spsFullRange
+                ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        } else {
+            pixFmt = spsFullRange
+                ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        }
         let attrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: pixFmt,
             kCVPixelBufferMetalCompatibilityKey: true,

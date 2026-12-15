@@ -288,8 +288,10 @@ pub mod video_flags {
     pub const KEYFRAME: u8 = 1;
     /// Re-encode of an unchanged screen to sharpen quality.
     pub const REFINE: u8 = 2;
-    /// Pixels are full-range BT.709 (0..255) instead of studio range (16..235).
+    /// Pixels are full-range BT.709 (0..255 or 0..1023) instead of studio range.
     pub const FULL_RANGE: u8 = 4;
+    /// Bitstream carries 10-bit HEVC Main10 (P010) instead of 8-bit (NV12).
+    pub const TEN_BIT: u8 = 8;
 }
 
 /// Fixed header in front of every encoded frame (Annex B bitstream follows).

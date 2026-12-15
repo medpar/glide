@@ -50,6 +50,26 @@ impl Pipeline {
             Pipeline::Sw { .. } => false,
         }
     }
+    fn ten_bit(&self) -> bool {
+        match self {
+            Pipeline::Hw { enc, .. } => enc.ten_bit,
+            Pipeline::Sw { .. } => false,
+        }
+    }
+    fn describe(&self) -> String {
+        let mut tags = Vec::new();
+        if self.ten_bit() {
+            tags.push("10-bit");
+        }
+        if self.full_range() {
+            tags.push("full-range");
+        }
+        if tags.is_empty() {
+            self.name()
+        } else {
+            format!("{} [{}]", self.name(), tags.join(", "))
+        }
+    }
     fn set_bitrate(&mut self, kbps: u32) {
         match self {
             Pipeline::Hw { enc, .. } => enc.set_bitrate(kbps),
@@ -58,32 +78,40 @@ impl Pipeline {
     }
 }
 
-fn build_pipeline(cap: &Capturer, codecs: &[Codec], fps: u32, kbps: u32, full_range: bool, software: bool) -> Result<Pipeline> {
+fn build_pipeline(cap: &Capturer, codecs: &[Codec], fps: u32, kbps: u32, full_range: bool, allow_ten_bit: bool, software: bool) -> Result<Pipeline> {
     let (w, h) = (cap.width & !1, cap.height & !1);
     if !software && std::env::var_os("GLIDE_SOFTWARE").is_none() {
-        let mut order: Vec<Codec> = codecs.to_vec();
-        if !order.contains(&Codec::H264) {
-            order.push(Codec::H264);
+        let mut candidates: Vec<(Codec, bool)> = Vec::new();
+        for &c in codecs {
+            if c == Codec::Hevc && allow_ten_bit {
+                candidates.push((Codec::Hevc, true));
+            }
+            candidates.push((c, false));
         }
-        for codec in order {
+        if !candidates.iter().any(|&(c, _)| c == Codec::H264) {
+            candidates.push((Codec::H264, false));
+        }
+        for (codec, ten_bit) in candidates {
             // Open the hardware encoder first so we know its accepted fps and
             // colour range, then configure the GPU converter to match exactly.
-            let made = MfEncoder::new(&cap.device, codec, w, h, fps, kbps, full_range).or_else(|e| {
+            let made = MfEncoder::new(&cap.device, codec, w, h, fps, kbps, full_range, ten_bit).or_else(|e| {
                 if fps <= 60 {
                     return Err(e);
                 }
-                info!("hardware {codec:?} encoder at {fps} fps: {e:#}; trying 60");
-                MfEncoder::new(&cap.device, codec, w, h, 60, kbps, full_range)
+                info!("hardware {codec:?}{} encoder at {fps} fps: {e:#}; trying 60", if ten_bit { " 10-bit" } else { "" });
+                MfEncoder::new(&cap.device, codec, w, h, 60, kbps, full_range, ten_bit)
             });
             match made {
-                Ok(enc) => match Converter::new(&cap.device, &cap.context, &cap.frame, cap.width, cap.height, w, h, enc.fps, enc.full_range) {
+                Ok(enc) => match Converter::new(&cap.device, &cap.context, &cap.frame, cap.width, cap.height, w, h, enc.fps, enc.full_range, enc.ten_bit) {
                     Ok(conv) => return Ok(Pipeline::Hw { conv, enc }),
                     Err(e) => {
-                        info!("GPU conversion unavailable: {e:#}");
-                        break;
+                        info!("GPU {} conversion unavailable: {e:#}", if enc.ten_bit { "P010" } else { "NV12" });
+                        if !enc.ten_bit {
+                            break;
+                        }
                     }
                 },
-                Err(e) => info!("no hardware {codec:?} encoder: {e:#}"),
+                Err(e) => info!("no hardware {codec:?}{} encoder: {e:#}", if ten_bit { " 10-bit" } else { "" }),
             }
         }
     }
@@ -377,6 +405,8 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
     let mut fitted_hz = 60u32;
     let mut desired_scale = 100u32;
     let mut allow_full_range = false;
+    let mut allow_ten_bit = false;
+    let mut no_ten_bit = false;
     let mut sw_no_hw = false;
     // Re-fits of the virtual display for the size last fitted.
     let mut refit_for: Option<(u32, u32)> = None;
@@ -519,14 +549,29 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                         want_key = true;
                     }
                 }
+                AgentCmd::SetCapabilities { ten_bit } => {
+                    if allow_ten_bit != ten_bit {
+                        allow_ten_bit = ten_bit;
+                        if pipe.is_some() {
+                            pipe = None;
+                            want_key = true;
+                        }
+                    }
+                }
                 AgentCmd::RequestKeyframe => {
                     want_key = true;
                     if matches!(pipe, Some(Pipeline::Hw { .. })) && !software_only {
                         key_requests.retain(|t| t.elapsed() < Duration::from_secs(10));
                         key_requests.push(Instant::now());
                         if key_requests.len() >= 8 {
-                            warn!("the viewer keeps failing to decode the hardware encoder's output; switching to software");
-                            software_only = true;
+                            key_requests.clear();
+                            if pipe.as_ref().is_some_and(Pipeline::ten_bit) && !no_ten_bit {
+                                warn!("the viewer keeps failing to decode 10-bit HEVC; stepping down to 8-bit hardware");
+                                no_ten_bit = true;
+                            } else {
+                                warn!("the viewer keeps failing to decode the hardware encoder's output; switching to software");
+                                software_only = true;
+                            }
                             cap = None;
                             pipe = None;
                         }
@@ -645,7 +690,7 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                             }
                         }
                     }
-                    match build_pipeline(&c, &p.codecs, fps, pacer.target_kbps, allow_full_range, software_only) {
+                    match build_pipeline(&c, &p.codecs, fps, pacer.target_kbps, allow_full_range, allow_ten_bit && !no_ten_bit, software_only) {
                         Ok(pl) => {
                             // Software encoding (no GPU) at 3K/4K Retina is CPU-bound:
                             // step down to 1× logical pixels at 100 % scale so motion stays smooth.
@@ -672,7 +717,7 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                                 fitted = None;
                                 continue;
                             }
-                            info!("encoder: {}{}", pl.name(), if pl.full_range() { " [full-range]" } else { "" });
+                            info!("encoder: {}", pl.describe());
                             pipe = Some(pl);
                         }
                         Err(e) => {
@@ -731,9 +776,9 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
         }
         if pipe.is_none() {
             let c = cap.as_ref().unwrap();
-            match build_pipeline(c, &p.codecs, fps, pacer.target_kbps, allow_full_range, software_only) {
+            match build_pipeline(c, &p.codecs, fps, pacer.target_kbps, allow_full_range, allow_ten_bit && !no_ten_bit, software_only) {
                 Ok(pl) => {
-                    info!("encoder: {}{}", pl.name(), if pl.full_range() { " [full-range]" } else { "" });
+                    info!("encoder: {}", pl.describe());
                     pipe = Some(pl);
                     want_key = true;
                 }
@@ -794,11 +839,18 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
         }
         let refine = refine_due && !dirty;
         let pl = pipe.as_mut().unwrap();
-        let bumped = refine && pacer.target_kbps < 25_000;
+        // Push still-screen refinement passes toward MinQP (4) so static text
+        // snaps to near-lossless sharpness within 120 ms on both LAN and relay.
+        let refine_kbps = if pacer.direct {
+            (pacer.target_kbps.saturating_mul(2)).clamp(50_000, 150_000)
+        } else {
+            (pacer.target_kbps.saturating_mul(4)).min(pacer.max_kbps.saturating_mul(2))
+        };
+        let bumped = refine && refine_kbps > pacer.target_kbps;
         if refine {
             refines += 1;
             if bumped {
-                pl.set_bitrate((pacer.target_kbps * 4).min(pacer.max_kbps * 2));
+                pl.set_bitrate(refine_kbps);
             }
         }
         let capture_us = now_us();
@@ -820,6 +872,9 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                 }
                 if pl.full_range() {
                     flags |= video_flags::FULL_RANGE;
+                }
+                if pl.ten_bit() {
+                    flags |= video_flags::TEN_BIT;
                 }
                 let header = VideoHeader {
                     frame_id,
@@ -844,8 +899,14 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                     hw_failures.retain(|t| t.elapsed() < Duration::from_secs(60));
                     hw_failures.push(Instant::now());
                     if hw_failures.len() >= 3 && !software_only {
-                        warn!("hardware encoder keeps failing; switching to software");
-                        software_only = true;
+                        hw_failures.clear();
+                        if pipe.as_ref().is_some_and(Pipeline::ten_bit) && !no_ten_bit {
+                            warn!("10-bit hardware encoder keeps failing; stepping down to 8-bit hardware");
+                            no_ten_bit = true;
+                        } else {
+                            warn!("hardware encoder keeps failing; switching to software");
+                            software_only = true;
+                        }
                     }
                 }
                 cap = None;
