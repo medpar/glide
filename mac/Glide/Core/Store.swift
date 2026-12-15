@@ -51,7 +51,7 @@ enum KeyboardMode: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .mac: "⌘C, ⌘V and other Mac shortcuts work on the PC. ⌘ on its own opens Start, and ⌘ arrow keys snap windows."
+        case .mac: "⌘C, ⌘V and other Mac shortcuts work on the PC. ⌘ on its own opens Start."
         case .pc: "Keys are sent as they are. ⌘ is the Windows key and ⌥ is Alt."
         }
     }
