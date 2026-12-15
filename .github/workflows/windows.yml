@@ -213,6 +213,10 @@ jobs:
         run: |
           $exe = "C:\Program Files\Glide\glide.exe"
           & $exe --version
+          # A tray left open restarts itself from the new version.
+          Start-Process $exe -ArgumentList "--tray"
+          Start-Sleep 3
+          $before = Get-Date
           & $exe --check-update | Out-Null
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep 2
@@ -233,6 +237,15 @@ jobs:
           # The updated PC keeps its SSH host key (known_hosts is strict about it).
           C:\Windows\System32\OpenSSH\ssh.exe -F ssh_config pc 'whoami'
           if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: ssh after the update"; $code = 1 }
+          for ($i = 0; $i -lt 30; $i++) {
+            $trays = @(Get-CimInstance Win32_Process -Filter "Name='glide.exe'" | Where-Object { $_.CommandLine -like '*--tray*' -and $_.CreationDate -gt $before })
+            if ($trays.Count -gt 0) { break }
+            Start-Sleep 1
+          }
+          Get-CimInstance Win32_Process -Filter "Name='glide.exe' OR Name='cmd.exe'" | Where-Object { $_.CommandLine -like '*--tray*' } | Format-Table ProcessId, Name, CreationDate, CommandLine -AutoSize | Out-String -Width 300 | Write-Host
+          if ($trays.Count -eq 0) { Write-Host "FAIL: the tray did not come back after the update"; $code = 1 }
+          # Before 1.1.2 the restart showed an error ("\\") and stayed stuck on it.
+          if (@(Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object { $_.CommandLine -like '*--tray*' }).Count -gt 0) { Write-Host "FAIL: restarting the tray is stuck on an error"; $code = 1 }
           exit $code
 
       - name: Tray window

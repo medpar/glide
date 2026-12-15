@@ -4,6 +4,7 @@
 use super::service::SERVICE_NAME;
 use anyhow::{Context, Result};
 use std::ffi::OsString;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -106,7 +107,6 @@ fn reg_delete_value(root: HKEY, key: &str, name: &str) {
 }
 
 fn hidden(cmd: &mut Command) -> &mut Command {
-    use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
 }
 
@@ -275,10 +275,7 @@ pub fn uninstall() -> Result<()> {
     let _ = std::fs::remove_dir_all(super::data_dir());
     // Remove the program folder once this process has exited.
     let dir = install_dir();
-    let _ = hidden(Command::new("cmd").args([
-        "/C",
-        &format!("ping 127.0.0.1 -n 3 > nul & rmdir /S /Q \"{}\"", dir.display()),
-    ]))
-    .spawn();
+    let _ = hidden(Command::new("cmd").raw_arg(format!("/C ping 127.0.0.1 -n 3 > nul & rmdir /S /Q \"{}\"", dir.display())))
+        .spawn();
     Ok(())
 }
