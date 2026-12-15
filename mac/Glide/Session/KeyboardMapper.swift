@@ -52,18 +52,19 @@ final class KeyboardMapper {
         let flags = e.modifierFlags
         // Device-dependent bits tell left and right modifiers apart.
         let raw = flags.rawValue
-        var out: [Output] = []
+        var out = catchUp(flags, except: Int(code))
         switch Int(code) {
         case kVK_CapsLock:
-            return [] // handled through lock-key sync
+            return out // handled through lock-key sync
         case kVK_Command, kVK_RightCommand:
             let isDown = flags.contains(.command)
             if mode == .pc {
-                return press(scancode(for: code)!, raw & (code == UInt16(kVK_Command) ? 0x08 : 0x10) != 0)
+                return out + press(scancode(for: code)!, raw & (code == UInt16(kVK_Command) ? 0x08 : 0x10) != 0)
             }
             if isDown && !cmdHeld {
                 cmdHeld = true
-                cmdUsed = false
+                // With ⇧, ⌃ or ⌥ already down, ⌘ isn't the Windows key.
+                cmdUsed = !flags.isDisjoint(with: [.shift, .control, .option])
                 ctrlForCmd = false
                 winForCmd = false
             } else if !isDown && cmdHeld {
@@ -80,8 +81,9 @@ final class KeyboardMapper {
         case kVK_Option, kVK_RightOption:
             let isDown = flags.contains(.option)
             if mode == .pc {
-                return press(scancode(for: code)!, raw & (code == UInt16(kVK_Option) ? 0x20 : 0x40) != 0)
+                return out + press(scancode(for: code)!, raw & (code == UInt16(kVK_Option) ? 0x20 : 0x40) != 0)
             }
+            if cmdHeld { cmdUsed = true }
             if isDown && !optHeld {
                 optHeld = true
                 altForOpt = false
@@ -92,9 +94,13 @@ final class KeyboardMapper {
             }
             return out
         case kVK_Function:
-            return []
+            if cmdHeld { cmdUsed = true }
+            return out
         default:
-            guard let sc = scancode(for: code) else { return [] }
+            // ⇧ or ⌃ with ⌘ down: the Mac may keep the combination for itself
+            // (⌘⇧4 takes a screenshot), so ⌘ isn't the Windows key.
+            if cmdHeld { cmdUsed = true }
+            guard let sc = scancode(for: code) else { return out }
             let isDown: Bool
             switch Int(code) {
             case kVK_Shift: isDown = raw & 0x02 != 0
@@ -103,11 +109,15 @@ final class KeyboardMapper {
             case kVK_RightControl: isDown = raw & 0x2000 != 0
             default: isDown = !down.contains(sc)
             }
-            return press(sc, isDown)
+            return out + press(sc, isDown)
         }
     }
 
     func keyDown(_ e: NSEvent) -> [Output] {
+        catchUp(e.modifierFlags) + mappedKeyDown(e)
+    }
+
+    private func mappedKeyDown(_ e: NSEvent) -> [Output] {
         let code = Int(e.keyCode)
         let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         // ⌃⌥⌦ (or fn⌃⌥⌫) is Ctrl+Alt+Del.
@@ -165,10 +175,72 @@ final class KeyboardMapper {
     }
 
     func keyUp(_ e: NSEvent) -> [Output] {
-        guard let sc = scancode(for: e.keyCode) else { return [] }
-        if mode == .mac, optHeld, KeyboardMapper.optSpecial[Int(e.keyCode)] != nil { return [] }
-        guard down.contains(sc) else { return [] }
-        return press(sc, false)
+        let out = catchUp(e.modifierFlags)
+        guard let sc = scancode(for: e.keyCode) else { return out }
+        if mode == .mac, optHeld, KeyboardMapper.optSpecial[Int(e.keyCode)] != nil { return out }
+        guard down.contains(sc) else { return out }
+        return out + press(sc, false)
+    }
+
+    /// A mouse button pressed on the PC: ⌘-click is Ctrl-click.
+    func mouseDown(_ flags: NSEvent.ModifierFlags) -> [Output] {
+        var out = catchUp(flags)
+        guard mode == .mac, cmdHeld else { return out }
+        cmdUsed = true
+        if winForCmd {
+            out += press(KeyboardMapper.win, false)
+            winForCmd = false
+        }
+        if !ctrlForCmd {
+            out += press(KeyboardMapper.ctrl, true)
+            ctrlForCmd = true
+        }
+        return out
+    }
+
+    /// ⌘ went with something the PC doesn't see (a Mac shortcut, scrolling),
+    /// so releasing it isn't the Windows key.
+    func cmdTaken() {
+        if cmdHeld { cmdUsed = true }
+    }
+
+    /// Releases modifiers whose key-up never reached us, because the Mac had
+    /// the keyboard at the time (choosing a screenshot area, for one).
+    private func catchUp(_ flags: NSEvent.ModifierFlags, except code: Int = -1) -> [Output] {
+        func gone(_ flag: NSEvent.ModifierFlags, _ left: Int, _ right: Int) -> Bool {
+            !flags.contains(flag) && code != left && code != right
+        }
+        func release(_ codes: [UInt16]) -> [Output] {
+            codes.filter(down.contains).flatMap { press($0, false) }
+        }
+        var out: [Output] = []
+        if gone(.shift, kVK_Shift, kVK_RightShift) {
+            out += release([0x2A, 0x36])
+        }
+        if gone(.control, kVK_Control, kVK_RightControl) {
+            out += release(ctrlForCmd ? [0x11D] : [KeyboardMapper.ctrl, 0x11D])
+        }
+        if gone(.option, kVK_Option, kVK_RightOption) {
+            if mode == .pc {
+                out += release([KeyboardMapper.alt, 0x138])
+            } else if optHeld {
+                optHeld = false
+                if altForOpt { out += press(KeyboardMapper.alt, false) }
+                altForOpt = false
+            }
+        }
+        if gone(.command, kVK_Command, kVK_RightCommand) {
+            if mode == .pc {
+                out += release([KeyboardMapper.win, 0x15C])
+            } else if cmdHeld {
+                cmdHeld = false
+                if ctrlForCmd { out += press(KeyboardMapper.ctrl, false) }
+                if winForCmd { out += press(KeyboardMapper.win, false) }
+                ctrlForCmd = false
+                winForCmd = false
+            }
+        }
+        return out
     }
 
     /// Keys to release when the window loses focus.
