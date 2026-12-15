@@ -139,7 +139,8 @@ jobs:
           # Word and most apps paste the bitmap; the PNG keeps transparency.
           if ("$check" -notmatch "image: 2880x1800") { Write-Host "FAIL: Mac to PC picture"; $code = 1 }
           if ("$check" -notmatch "\bPNG\b" -or "$check" -notmatch "DeviceIndependentBitmap") { Write-Host "FAIL: picture formats on the PC"; $code = 1 }
-          if (-not (Select-String -Path cli-c.log -Pattern "clipboard image: 64x48" -Quiet)) { Write-Host "FAIL: PC to Mac picture"; $code = 1 }
+          # Sent once, though .NET announces it twice.
+          if (@(Select-String -Path cli-c.log -Pattern "clipboard image: 64x48").Count -ne 1) { Write-Host "FAIL: PC to Mac picture, once"; $code = 1 }
           exit $code
 
       - name: SSH through Glide
