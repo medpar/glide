@@ -93,9 +93,12 @@ system proxy settings, proxy authentication and the Windows certificate store.
   frame that shows it. With the viewer on the PC itself and software encoding at
   1080p the median is about 28 ms.
 * Keys are sent as set-1 scancodes, so the PC's own keyboard layout applies. In Mac
-  mode, ⌘ shortcuts become Ctrl shortcuts, ⌘ alone opens Start, ⌘ arrow keys are the
-  Windows key and arrows (window snapping), ⌥-characters are sent as text, and ⌃⌥⌦
-  sends Ctrl+Alt+Del (the real secure attention sequence).
+  mode, ⌘ shortcuts and ⌘-clicks become Ctrl ones, ⌘ arrow keys are the Windows key
+  and arrows (window snapping), ⌥-characters are sent as text, and ⌃⌥⌦ sends
+  Ctrl+Alt+Del (the real secure attention sequence). ⌘ alone opens Start, but not
+  when it went with another modifier or a shortcut the Mac keeps (⌘⇧4 takes a
+  screenshot). Modifiers let go while the Mac had the keyboard are let go on the PC
+  with the next key or click.
 * In full screen, an event tap takes ⌘ arrow keys before other Mac apps' shortcuts
   (a window manager's, say) and hands them to the session. It needs
   Accessibility access, asked for once; it runs on its own thread, only while the

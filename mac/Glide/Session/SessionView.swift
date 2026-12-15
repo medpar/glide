@@ -175,6 +175,7 @@ final class SessionView: NSView {
 
     private func button(_ b: UInt8, _ down: Bool, _ e: NSEvent) {
         guard inputEnabled, let session else { return }
+        if down { send(keyboard.mouseDown(e.modifierFlags)) }
         let (x, y) = remotePoint(e)
         session.mouseButton(swapButtons && b < 2 ? 1 - b : b, down: down, x: x, y: y)
     }
@@ -205,6 +206,7 @@ final class SessionView: NSView {
 
     override func scrollWheel(with e: NSEvent) {
         guard inputEnabled, let session else { return }
+        keyboard.cmdTaken()
         if e.phase == .began || e.phase == .mayBegin { scrollX = 0; scrollY = 0 }
         if e.hasPreciseScrollingDeltas {
             // Trackpad: about 40 points of travel per wheel notch.
@@ -293,7 +295,10 @@ final class SessionView: NSView {
             send(keyboard.flagsChanged(e))
             return true
         case .keyDown:
-            if isReserved(e) { return false }
+            if isReserved(e) {
+                keyboard.cmdTaken()
+                return false
+            }
             send(keyboard.keyDown(e))
             return true
         case .keyUp:
