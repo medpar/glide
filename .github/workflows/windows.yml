@@ -1,0 +1,249 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "server/src/**", "Cargo.*", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_LOG: info,quinn=warn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build
+        run: |
+          # Update test: a throwaway signing key and a "9.9.9" build served by the local relay.
+          cargo build --release -p glide-tools
+          $pub = (target\release\glide-release.exe keygen ci-update.key)
+          $env:GLIDE_UPDATE_KEY = "$pub"
+          $env:GLIDE_VERSION = "9.9.9"
+          cargo build --release -p glide-host
+          New-Item -ItemType Directory -Force server\public\dl, server\public\update | Out-Null
+          Copy-Item target\release\glide.exe server\public\dl\glide-9.9.9.exe
+          target\release\glide-release.exe sign-windows ci-update.key server\public\dl\glide-9.9.9.exe 9.9.9 http://127.0.0.1:8787/dl/glide-9.9.9.exe | Out-File -Encoding ascii server\public\update\windows.json
+          Get-Content server\public\update\windows.json
+          Remove-Item Env:GLIDE_VERSION
+          cargo build --release -p glide-host
+          target\release\glide.exe --version
+          cargo build --release -p glide-client --features cli
+
+      - name: Unit tests
+        run: cargo test --release -p glide-core -p glide-host
+
+      - name: Start local relay
+        working-directory: server
+        run: |
+          npm ci --no-audit --no-fund
+          Start-Process -FilePath "cmd.exe" -ArgumentList "/c","npx wrangler dev --port 8787 --ip 127.0.0.1 > ..\wrangler.log 2>&1" -WindowStyle Hidden
+          for ($i = 0; $i -lt 90; $i++) {
+            try { Invoke-WebRequest http://127.0.0.1:8787/v1/ping -UseBasicParsing | Out-Null; Write-Host "relay up"; exit 0 } catch { Start-Sleep 1 }
+          }
+          Get-Content ..\wrangler.log
+          exit 1
+
+      - name: Desktop info
+        run: |
+          query session
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution
+          exit 0
+
+      - name: Console host with real capture
+        run: |
+          Start-Process notepad
+          $p = Start-Process -PassThru -FilePath target\release\glide.exe -ArgumentList "--console","--config","console-host.json","--relay","http://127.0.0.1:8787","--password","ci-password-1" -RedirectStandardOutput console-host.log -RedirectStandardError console-host.err
+          for ($i = 0; $i -lt 30 -and -not (Test-Path console-host.json); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          $id = (Get-Content console-host.json | ConvertFrom-Json).host_id
+          target\release\glide-cli.exe --relay http://127.0.0.1:8787 --id $id --password ci-password-1 --seconds 8 --state cli-a --min-frames 2
+          $code = $LASTEXITCODE
+          Stop-Process -Id $p.Id -Force
+          exit $code
+
+      - name: Installed service with agent
+        run: |
+          # A GUI-subsystem program: piping makes PowerShell wait for it.
+          target\release\glide.exe --install | Out-Host
+          $exe = "target\release\glide.exe"
+          for ($i = 0; $i -lt 60; $i++) { try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { $st = $null }; if ($st.id) { break }; Start-Sleep 1 }
+          Get-Service Glide
+          target\release\glide.exe --set-relay http://127.0.0.1:8787 | Out-Host
+          target\release\glide.exe --set-password ci-password-2 | Out-Host
+          Start-Sleep 4
+          $st = (target\release\glide.exe --status | Out-String | ConvertFrom-Json)
+          $st | ConvertTo-Json -Depth 4
+          $id = $st.id -replace " ", ""
+          Start-Process notepad
+          $cli = Start-Process -PassThru -NoNewWindow -FilePath target\release\glide-cli.exe -ArgumentList "--relay","http://127.0.0.1:8787","--id",$id,"--password","ci-password-2","--seconds","10","--state","cli-b","--min-frames","2" -RedirectStandardOutput cli-b.log -RedirectStandardError cli-b.err
+          Start-Sleep 5
+          $fromMac = Get-Clipboard
+          Write-Host "clipboard on the PC: $fromMac"
+          Set-Clipboard -Value "from-windows-42"
+          $cli.WaitForExit()
+          Get-Content cli-b.log
+          $code = $cli.ExitCode
+          if ("$fromMac" -notlike "glide test*") { Write-Host "FAIL: Mac to PC clipboard"; $code = 1 }
+          if (-not (Select-String -Path cli-b.log -Pattern "from-windows-42" -Quiet)) { Write-Host "FAIL: PC to Mac clipboard"; $code = 1 }
+          Write-Host "--- reconnect without password"
+          target\release\glide-cli.exe --relay http://127.0.0.1:8787 --id $id --seconds 4 --state cli-b --min-frames 1
+          if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE }
+          exit $code
+
+      - name: SSH through Glide
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $st = (target\release\glide.exe --status | Out-String | ConvertFrom-Json)
+          $id = $st.id -replace " ", ""
+          # ssh's ProxyCommand is glide-cli, paired in the step before (cli-b).
+          @(
+            "Host pc"
+            "  ProxyCommand $PWD\target\release\glide-cli.exe --relay http://127.0.0.1:8787 --state $PWD\cli-b --ssh-proxy $id"
+            "  HostKeyAlias glide-$id"
+            "  UserKnownHostsFile $("$PWD\known_hosts".Replace("\", "/"))"
+            "  StrictHostKeyChecking accept-new"
+            "  BatchMode yes"
+          ) | Out-File -Encoding ascii ssh_config
+          $ssh = "C:\Windows\System32\OpenSSH\ssh.exe"
+          & $ssh -V
+          $code = 0
+          function Check($name, $ok) { if ($ok) { Write-Host "ok   $name" } else { Write-Host "FAIL $name"; $script:code = 1 } }
+
+          $who = (& $ssh -F ssh_config pc 'whoami' | Out-String).Trim()
+          Check "runs as the signed-in user: $who" ($LASTEXITCODE -eq 0 -and $who -and $who -notmatch "system")
+          & $ssh -F ssh_config pc 'exit 7'
+          Check "exit status: $LASTEXITCODE" ($LASTEXITCODE -eq 7)
+          $conn = (& $ssh -F ssh_config pc '$env:SSH_CONNECTION' | Out-String).Trim()
+          Check "SSH_CONNECTION: $conn" ($conn -ne "")
+          $want = [string][char]0x00F1 + [char]0x20AC
+          $text = (& $ssh -F ssh_config pc 'Write-Output ([string][char]0x00F1 + [char]0x20AC)' | Out-String).Trim()
+          Check "UTF-8 output: $text" ($text -eq $want)
+          $n = (& $ssh -F ssh_config pc '1..20000' | Measure-Object).Count
+          Check "20000 lines: $n" ($n -eq 20000)
+          $tty = (& $ssh -F ssh_config -tt pc 'node -p process.stdout.isTTY' | Out-String)
+          Check "terminal: $($tty.Trim())" ($tty -match "true")
+          $err = (& $ssh -F ssh_config pc 'Get-Module -ListAvailable | Out-Null; Write-Output done' 2>&1 | Out-String)
+          Check "no progress noise on stderr" ($err -notmatch "CLIXML")
+
+          # stdin reaches the programs a command runs, byte for byte.
+          $sorted = ("b", "a" | & $ssh -F ssh_config pc 'sort.exe' | Out-String).Trim() -replace "`r", ""
+          Check "stdin to a program: $($sorted -replace "`n", ",")" ($sorted -eq "a`nb")
+          $blob = New-Object byte[] 5000000
+          (New-Object Random 42).NextBytes($blob)
+          [IO.File]::WriteAllBytes("$PWD\blob.bin", $blob)
+          Set-Content -Encoding ascii echo.js "process.stdin.pipe(process.stdout)"
+          $js = "$PWD\echo.js".Replace("\", "/")
+          cmd /c "C:\Windows\System32\OpenSSH\ssh.exe -F ssh_config pc node $js < blob.bin > echo.bin"
+          Check "binary stdin and stdout" ((Test-Path echo.bin) -and (Get-FileHash blob.bin).Hash -eq (Get-FileHash echo.bin).Hash)
+          # A command that reads no input ends even though ssh's stdin stays open.
+          $psi = New-Object Diagnostics.ProcessStartInfo $ssh, "-F ssh_config pc whoami"
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.WorkingDirectory = "$PWD"
+          $p = [Diagnostics.Process]::Start($psi)
+          $ended = $p.WaitForExit(15000)
+          if (-not $ended) { $p.Kill() }
+          Check "doesn't wait for input it doesn't read" $ended
+
+          New-Item -ItemType Directory -Force remote | Out-Null
+          $remote = "/" + "$PWD\remote".Replace("\", "/")
+          @("put blob.bin $remote/up.bin", "get $remote/up.bin back.bin", "ls /", "ls -l $remote") | Out-File -Encoding ascii sftp.txt
+          & C:\Windows\System32\OpenSSH\sftp.exe -F ssh_config -b sftp.txt pc
+          Check "sftp exit status" ($LASTEXITCODE -eq 0)
+          Check "sftp round trip" ((Test-Path back.bin) -and (Get-FileHash blob.bin).Hash -eq (Get-FileHash back.bin).Hash)
+          & C:\Windows\System32\OpenSSH\scp.exe -F ssh_config blob.bin "pc:$remote/scp.bin"
+          Check "scp upload" ($LASTEXITCODE -eq 0 -and (Test-Path remote\scp.bin) -and (Get-FileHash blob.bin).Hash -eq (Get-FileHash remote\scp.bin).Hash)
+          (target\release\glide.exe --status | Out-String | ConvertFrom-Json) | ConvertTo-Json -Depth 4
+          exit $code
+
+      - name: Automatic update
+        run: |
+          $exe = "C:\Program Files\Glide\glide.exe"
+          & $exe --version
+          & $exe --check-update | Out-Null
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 2
+            $v = (& $exe --version | Out-String).Trim()
+            if ($v -eq "9.9.9") { break }
+          }
+          Write-Host "installed exe is now $v"
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep 2
+            try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { continue }
+            if ($st.version -eq "9.9.9" -and $st.online) { break }
+          }
+          $st | ConvertTo-Json -Depth 4
+          if ($st.version -ne "9.9.9" -or -not $st.online) { Write-Host "FAIL: service did not come back updated"; exit 1 }
+          $id = $st.id -replace " ", ""
+          target\release\glide-cli.exe --relay http://127.0.0.1:8787 --id $id --seconds 4 --state cli-b --min-frames 1
+          $code = $LASTEXITCODE
+          # The updated PC keeps its SSH host key (known_hosts is strict about it).
+          C:\Windows\System32\OpenSSH\ssh.exe -F ssh_config pc 'whoami'
+          if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: ssh after the update"; $code = 1 }
+          exit $code
+
+      - name: Tray window
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Start-Process "C:\Program Files\Glide\glide.exe" -ArgumentList "--tray","--show"
+          Start-Sleep 12
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\logs\tray.png")
+          $st = (& "C:\Program Files\Glide\glide.exe" --status | Out-String | ConvertFrom-Json)
+          $id = $st.id -replace " ", ""
+          # Sound requested: runners have no audio device, so this checks it fails gracefully.
+          target\release\glide-cli.exe --relay http://127.0.0.1:8787 --id $id --seconds 4 --state cli-b --min-frames 1 --audio --save-frame logs\desktop-frame.bmp
+          exit $LASTEXITCODE
+
+      - name: Locked PC
+        run: |
+          rundll32.exe user32.dll,LockWorkStation
+          Start-Sleep 6
+          $st = (& "C:\Program Files\Glide\glide.exe" --status | Out-String | ConvertFrom-Json)
+          $id = $st.id -replace " ", ""
+          $who = (C:\Windows\System32\OpenSSH\ssh.exe -F ssh_config pc 'whoami' | Out-String).Trim()
+          $ok = $LASTEXITCODE -eq 0 -and $who
+          Write-Host "ssh while locked: $who"
+          target\release\glide-cli.exe --relay http://127.0.0.1:8787 --id $id --seconds 6 --state cli-b --min-frames 1 --save-frame logs\locked-frame.bmp
+          if (-not $ok) { Write-Host "FAIL: ssh while locked"; exit 1 }
+          exit $LASTEXITCODE
+
+      - name: Unlock with the saved Windows sign-in
+        run: |
+          # Give the runner's account a password, then let Glide type it on the lock screen.
+          $pw = "Gl1de-" + [guid]::NewGuid().ToString("N").Substring(0, 10)
+          net user $env:USERNAME $pw | Out-Null
+          rundll32.exe user32.dll,LockWorkStation
+          Start-Sleep 5
+          $st = (& "C:\Program Files\Glide\glide.exe" --status | Out-String | ConvertFrom-Json)
+          $id = $st.id -replace " ", ""
+          target\release\glide-cli.exe --relay http://127.0.0.1:8787 --id $id --seconds 4 --state cli-b --min-frames 1 --unlock $pw --save-frame logs\unlocked-frame.bmp
+          exit $LASTEXITCODE
+
+      - name: Collect logs
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Copy-Item *.log, *.err logs -ErrorAction SilentlyContinue
+          Copy-Item C:\ProgramData\Glide\logs\* logs -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: logs

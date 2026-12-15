@@ -1,0 +1,164 @@
+name: pc-check
+
+# Quick end-to-end check on a real Windows machine over the production relay:
+# the virtual display at the Mac's size (and a resize), the PC's own screens
+# coming back afterwards, and unlocking the lock screen on the virtual display.
+# Frames and logs land in the artifact. Needs the GLIDE_RELAY_URL secret.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pc:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_LOG: info,quinn=warn
+      RELAY: ${{ secrets.GLIDE_RELAY_URL }}
+      GLIDE_RELAY_URL: ${{ secrets.GLIDE_RELAY_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        run: |
+          cargo build --release -p glide-host
+          cargo build --release -p glide-client --features cli
+
+      - name: Install the published release
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Get-PnpDevice -Class Display | Format-Table -AutoSize Status, FriendlyName, InstanceId
+          # The virtual display driver's own log, for diagnosis.
+          $vdd = "C:\Program Files\Glide\display\Logs"
+          New-Item -ItemType Directory -Force $vdd | Out-Null
+          icacls $vdd /grant "*S-1-1-0:(OI)(CI)M" | Out-Null
+          New-Item -Force HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver | Out-Null
+          New-ItemProperty -Force HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver -Name LoggingEnabled -PropertyType DWord -Value 1 | Out-Null
+          New-ItemProperty -Force HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver -Name DebugLoggingEnabled -PropertyType DWord -Value 1 | Out-Null
+          Invoke-WebRequest "$env:RELAY/dl/GlideSetup.exe" -OutFile GlideSetup.exe
+          # A GUI-subsystem program: piping makes PowerShell wait for it.
+          .\GlideSetup.exe --install | Out-Host
+          $exe = "C:\Program Files\Glide\glide.exe"
+          for ($i = 0; $i -lt 60; $i++) { try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { $st = $null }; if ($st.id) { break }; Start-Sleep 1 }
+          & $exe --set-password ci-unlock-1 | Out-Host
+          for ($i = 0; $i -lt 30; $i++) { Start-Sleep 2; try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { continue }; if ($st.online) { break } }
+          for ($i = 0; $i -lt 30; $i++) { if (Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "virtual display (ready|unavailable)" -Quiet) { break }; Start-Sleep 2 }
+          Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "virtual display|lid|awake" | ForEach-Object { $_.Line }
+          "published release $($st.version)"
+          "ID=$($st.id -replace ' ', '')" | Out-File -Append $env:GITHUB_ENV
+
+      # Input to picture with the PC and the viewer on one machine: no network
+      # to speak of, so this is the time Glide and Windows take. A key typed
+      # into Notepad, timed to the first frame that shows it.
+      - name: Input to picture, published release
+        continue-on-error: true
+        run: |
+          Start-Process notepad -WindowStyle Maximized
+          Start-Sleep 3
+          target\release\glide-cli.exe --relay $env:RELAY --id $env:ID --password ci-unlock-1 --seconds 1 --state cli --min-frames 3 --resolution 1920x1080 --probe 20 --probe-click 0.5,0.5 --probe-key 1e --probe-undo 0e --save-frame logs\probe-published.bmp | Select-String "probe|summary|stats|RESULT"
+          Stop-Process -Name notepad -ErrorAction SilentlyContinue
+
+      - name: Upgrade to this build
+        run: |
+          target\release\glide.exe --install | Out-Host
+          $exe = "C:\Program Files\Glide\glide.exe"
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 2
+            if ((Get-FileHash $exe).Hash -ne (Get-FileHash target\release\glide.exe).Hash) { continue }
+            try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { continue }
+            if ($st.online) { break }
+          }
+          "this build installed: $((Get-FileHash $exe).Hash -eq (Get-FileHash target\release\glide.exe).Hash), online: $($st.online)"
+          Start-Sleep 5
+
+      - name: Input to picture, this build
+        run: |
+          Start-Process notepad -WindowStyle Maximized
+          Start-Sleep 3
+          target\release\glide-cli.exe --relay $env:RELAY --id $env:ID --password ci-unlock-1 --seconds 1 --state cli --min-frames 3 --resolution 1920x1080 --probe 20 --probe-click 0.5,0.5 --probe-key 1e --probe-undo 0e --save-frame logs\probe-build.bmp | Select-String "probe|summary|stats|RESULT"
+          Stop-Process -Name notepad -ErrorAction SilentlyContinue
+
+      # Scrolling a long document, timed at 60 and at 120 frames a second
+      # (a ProMotion Mac asks for 120).
+      - name: Scrolling at 60 and 120 frames a second
+        run: |
+          1..6000 | ForEach-Object { "Line $_ of a long document for the scrolling test" } | Set-Content -Encoding utf8 "$env:TEMP\long.txt"
+          Start-Process notepad "$env:TEMP\long.txt" -WindowStyle Maximized
+          Start-Sleep 3
+          foreach ($size in "1280x800", "800x600") {
+            foreach ($fps in 60, 120) {
+              $out = target\release\glide-cli.exe --relay $env:RELAY --id $env:ID --password ci-unlock-1 --seconds 1 --state cli --min-frames 3 --resolution $size --fps $fps --probe-click 0.5,0.5 --scroll-test 4
+              $mode = Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "virtual display on" | Select-Object -Last 1 | ForEach-Object { ($_.Line -split "at ")[-1] }
+              "$size asked at $fps fps, screen $mode -> $(($out | Select-String '^scroll:') -replace '^scroll: ', ''); $(($out | Select-String '^gaps:') -replace '^gaps: ', 'gaps ')"
+            }
+          }
+          Stop-Process -Name notepad -ErrorAction SilentlyContinue
+
+      - name: Fit the PC to a Mac screen, then resize
+        run: |
+          $relay = $env:RELAY
+          target\release\glide-cli.exe --relay $relay --id $env:ID --password ci-unlock-1 --seconds 3 --state cli --min-frames 5 --resolution 1728x1080 --resize 1512x950 --save-frame logs\fit.bmp
+          $code = $LASTEXITCODE
+          Get-PnpDevice -Class Display | Format-Table -AutoSize Status, FriendlyName, InstanceId
+          Get-PnpDevice -Class Monitor | Format-Table -AutoSize Status, FriendlyName, InstanceId
+          Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "virtual|capturing" | ForEach-Object { $_.Line }
+          Start-Sleep 6
+          Write-Host "after the session:"
+          Get-PnpDevice -Class Display | Format-Table -AutoSize Status, FriendlyName, InstanceId
+          exit $code
+
+      - name: Unlock on the virtual display
+        run: |
+          $relay = $env:RELAY
+          $pw = "Gl1de-" + [guid]::NewGuid().ToString("N").Substring(0, 10)
+          net user $env:USERNAME $pw | Out-Null
+          rundll32.exe user32.dll,LockWorkStation
+          Start-Sleep 5
+          target\release\glide-cli.exe --relay $relay --id $env:ID --seconds 4 --state cli --min-frames 1 --resolution 1920x1200 --unlock $pw --save-frame logs\unlock.bmp
+          exit $LASTEXITCODE
+
+      - name: Health check on this PC
+        run: |
+          # The encoder and settings test the service runs after every update, run here directly.
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Start-Process -Wait -FilePath target\release\glide.exe -ArgumentList "--self-check", "$PWD\logs\selfcheck.json"
+          Get-Content logs\selfcheck.json
+          # The service's own sealed report on the relay (opened on the release Mac).
+          $relay = $env:RELAY
+          for ($i = 0; $i -lt 40; $i++) {
+            try { $r = Invoke-WebRequest -UseBasicParsing "$relay/v1/h/$env:ID/report"; break } catch { Start-Sleep 10 }
+          }
+          if (-not $r) { Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "health" | ForEach-Object { $_.Line }; throw "no health report on the relay" }
+          "health report on the relay: $($r.RawContentLength) bytes, sealed, for ID $env:ID"
+          Select-String -Path C:\ProgramData\Glide\logs\* -Pattern "health report" | ForEach-Object { $_.Line }
+
+      - name: Collect logs
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Copy-Item C:\ProgramData\Glide\logs\* logs -ErrorAction SilentlyContinue
+          Copy-Item "C:\Program Files\Glide\display\vdd_settings.xml" logs -ErrorAction SilentlyContinue
+          Copy-Item "C:\Program Files\Glide\display\Logs\*" logs -ErrorAction SilentlyContinue
+          Get-WinEvent -LogName System -MaxEvents 300 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match "UserPnp|DriverFrameworks|Kernel-PnP|Display" } | Select-Object TimeCreated, ProviderName, Id, Message | Format-List | Out-File logs\system-events.txt
+          # The artifact is public: keep the relay's address out of it.
+          if ($env:RELAY) {
+            $h = ([uri]$env:RELAY).Host
+            Get-ChildItem logs -File -Recurse | Where-Object { $_.Extension -notin '.bmp', '.png' } | ForEach-Object {
+              $t = [IO.File]::ReadAllText($_.FullName)
+              if ($t.Contains($h)) { [IO.File]::WriteAllText($_.FullName, $t.Replace($h, 'relay')) }
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc-check-logs
+          path: logs

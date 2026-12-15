@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+  :root {
+    --bg: #f3f3f3; --surface: #ffffff; --line: #e5e5e5; --text: #1b1b1b; --muted: #5f5f5f;
+    --accent: #005fb8; --accent-text: #ffffff; --ok: #0f7b0f; --warn: #9d5d00; --danger: #c42b1c;
+    --field: #ffffff; --field-line: #d1d1d1; --hover: #f0f0f0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #202020; --surface: #2b2b2b; --line: #3a3a3a; --text: #ffffff; --muted: #c5c5c5;
+      --accent: #60cdff; --accent-text: #000000; --ok: #6ccb5f; --warn: #fce100; --danger: #ff99a4;
+      --field: #2d2d2d; --field-line: #474747; --hover: #323232;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 14px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    background: var(--bg); color: var(--text); user-select: none; -webkit-user-select: none;
+    display: flex; flex-direction: column; padding: 24px; gap: 24px; overflow: hidden;
+  }
+  .muted { color: var(--muted); }
+  .id-row { display: flex; align-items: center; gap: 12px; }
+  .id { font: 600 28px/36px "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: 0.5px; user-select: text; -webkit-user-select: text; font-variant-numeric: tabular-nums; }
+  .status { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.live { background: var(--accent); }
+  section { display: flex; flex-direction: column; gap: 8px; }
+  h2 { font-size: 14px; font-weight: 600; margin: 0; }
+  button {
+    font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--field-line);
+    border-radius: 4px; padding: 4px 12px; min-height: 32px; cursor: default;
+  }
+  button:hover { background: var(--hover); }
+  button:active { opacity: .8; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button.link { border: 0; background: none; color: var(--accent); padding: 0; min-height: 0; }
+  button.link:hover { text-decoration: underline; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  input[type=password] {
+    flex: 1; font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--field-line);
+    border-bottom-color: var(--muted); border-radius: 4px; padding: 5px 10px; min-height: 32px; outline: none;
+  }
+  input[type=password]:focus { border-bottom: 2px solid var(--accent); padding-bottom: 4px; }
+  .error { color: var(--danger); }
+  .error:empty { display: none; }
+  .toggle { display: flex; align-items: center; gap: 12px; cursor: default; }
+  .switch { width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--muted); position: relative; flex: none; transition: background 160ms; }
+  .switch::after { content: ""; position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); top: 3px; left: 3px; transition: transform 160ms, background 160ms; }
+  .switch.on { background: var(--accent); border-color: var(--accent); }
+  .switch.on::after { background: var(--accent-text); transform: translateX(20px); }
+  .list { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 168px; }
+  .device { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+  .device + .device { border-top: 1px solid var(--line); }
+  .device .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { padding: 12px; }
+  footer { margin-top: auto; display: flex; align-items: center; gap: 8px; }
+  footer .spacer { flex: 1; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div>
+    <div class="muted">This PC's ID</div>
+    <div class="id-row">
+      <div class="id" id="id">… … …</div>
+      <button id="copy">Copy</button>
+    </div>
+    <div class="status"><span class="dot" id="dot"></span><span id="status">Starting…</span></div>
+  </div>
+
+  <section>
+    <h2>Password</h2>
+    <div class="muted" id="pw-help">Your Mac asks for it once, the first time it connects.</div>
+    <div class="row" id="pw-set" hidden>
+      <span>Password is set</span><span class="spacer" style="flex:1"></span><button id="pw-change">Change</button>
+    </div>
+    <div class="row" id="pw-edit">
+      <input type="password" id="pw" placeholder="New password" autocomplete="new-password">
+      <button class="primary" id="pw-save">Save</button>
+    </div>
+    <div class="error" id="pw-error"></div>
+  </section>
+
+  <section>
+    <div class="toggle" id="allow"><span class="switch" id="allow-switch"></span><span>Allow new Macs to pair</span></div>
+  </section>
+
+  <section>
+    <h2>Paired Macs</h2>
+    <div class="list" id="devices"></div>
+  </section>
+
+  <footer>
+    <span class="muted" id="version"></span>
+    <button class="link" id="update">Check for updates</button>
+    <span class="spacer"></span>
+    <button id="disconnect" hidden>Disconnect</button>
+  </footer>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  let state = null, editing = false;
+
+  function ago(ts) {
+    if (!ts) return "Never used";
+    const s = Date.now() / 1000 - ts;
+    if (s < 120) return "Used just now";
+    if (s < 3600) return `Used ${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `Used ${Math.round(s / 3600)} h ago`;
+    const d = Math.round(s / 86400);
+    return d === 1 ? "Used yesterday" : `Used ${d} days ago`;
+  }
+
+  window.render = (s) => {
+    if (s.error && !s.id) { $("status").textContent = s.error; $("dot").className = "dot warn"; return; }
+    if (s.error && s.id === undefined) return;
+    state = s;
+    $("id").textContent = s.id;
+    if (s.session) {
+      $("dot").className = "dot live";
+      $("status").textContent = `Connected to ${s.session.name}`;
+    } else if (s.online) {
+      $("dot").className = "dot ok";
+      $("status").textContent = s.has_password || s.devices.length ? "Ready for connections" : "Set a password to pair your Mac";
+    } else {
+      $("dot").className = "dot warn";
+      $("status").textContent = "Offline, retrying…";
+    }
+    $("disconnect").hidden = !s.session;
+    if (!editing) {
+      $("pw-set").hidden = !s.has_password;
+      $("pw-edit").hidden = s.has_password;
+    }
+    $("allow-switch").classList.toggle("on", s.allow_new_devices);
+    $("version").textContent = `Version ${s.version}` + (s.update ? ` · ${s.update}` : "");
+    const list = $("devices");
+    list.replaceChildren();
+    if (!s.devices.length) {
+      const e = document.createElement("div");
+      e.className = "empty muted";
+      e.textContent = "No Macs yet.";
+      list.append(e);
+    }
+    for (const d of s.devices) {
+      const row = document.createElement("div");
+      row.className = "device";
+      const name = document.createElement("div");
+      name.className = "name";
+      name.textContent = d.name;
+      const when = document.createElement("div");
+      when.className = "muted";
+      when.textContent = ago(d.last_seen);
+      const rm = document.createElement("button");
+      rm.textContent = "Remove";
+      rm.onclick = () => send({ cmd: "forget", key: d.key });
+      row.append(name, when, rm);
+      list.append(row);
+    }
+  };
+
+  window.showError = (msg) => { $("pw-error").textContent = msg || ""; };
+
+  $("copy").onclick = () => {
+    navigator.clipboard.writeText($("id").textContent.replace(/\s/g, ""));
+    $("copy").textContent = "Copied";
+    setTimeout(() => ($("copy").textContent = "Copy"), 1400);
+  };
+  $("pw-change").onclick = () => { editing = true; $("pw-set").hidden = true; $("pw-edit").hidden = false; $("pw").focus(); };
+  const save = () => {
+    const pw = $("pw").value;
+    if (pw.trim().length < 6) { showError("Use at least 6 characters."); return; }
+    showError("");
+    send({ cmd: "set_password", password: pw });
+    $("pw").value = "";
+    editing = false;
+  };
+  $("pw-save").onclick = save;
+  $("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") save(); if (e.key === "Escape" && state?.has_password) { editing = false; render(state); } });
+  $("allow").onclick = () => send({ cmd: "set_allow_new", value: !(state && state.allow_new_devices) });
+  $("disconnect").onclick = () => send({ cmd: "disconnect" });
+  $("update").onclick = () => { send({ cmd: "check_update" }); $("update").textContent = "Checking…"; setTimeout(() => ($("update").textContent = "Check for updates"), 4000); };
+  document.addEventListener("contextmenu", (e) => e.preventDefault());
+  send({ cmd: "status" });
+</script>
+</body>
+</html>

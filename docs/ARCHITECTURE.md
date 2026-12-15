@@ -1,0 +1,186 @@
+# How Glide works
+
+```
+ Mac (Glide.app)                     Cloudflare                     Windows PC (glide.exe)
+ ─────────────────                   ──────────                     ──────────────────────
+ SwiftUI home, session windows       Worker + one Durable           Service (LocalSystem, session 0)
+ VideoToolbox → Metal                Object per PC ID                 networking, pairing, updates
+ input, clipboard, sound    ◄─ WSS ─►  rendezvous and   ◄─ WSS ─►   Agent (SYSTEM, console session)
+ Rust core (libglide_client)           relay of opaque               capture, encode, input,
+                                       packets                       clipboard, sound
+            ◄──────────────── QUIC over UDP, hole-punched, when possible ───────────────►
+```
+
+## Connecting
+
+Both ends only make outgoing connections on port 443, which is what gets through
+locked-down networks where RDP and inbound ports are blocked.
+
+1. The PC keeps `wss://…/v1/h/{id}/listen` open. Its 9-digit ID is random; the
+   relay binds it to the PC's Ed25519 key the first time it's used, and every request
+   from the PC after that must be signed with that key.
+2. The Mac opens `/v1/h/{id}/connect`; the Durable Object tells the PC, which
+   opens `/accept`, and the object joins the two sockets.
+3. Inside that pipe the ends run a Noise XX handshake. The relay only ever sees
+   ciphertext.
+4. First connection: the Mac proves it knows the PC password with SPAKE2, bound to
+   the Noise handshake, so a malicious relay can't sit in the middle. The PC then
+   remembers the Mac's key, and the Mac pins the PC's key. Later connections need no
+   password. Wrong passwords are rate-limited on the PC.
+5. In parallel the ends exchange UDP candidates (LAN addresses and a STUN mapping),
+   punch, and open QUIC. Once a sealed `DirectReady` arrives, traffic moves to the
+   direct path; the relay stays as a fallback. Sequence numbers make the switch
+   lossless.
+
+On the Mac, the device key and the optional Windows sign-in live in
+`~/Library/Application Support/Glide/Secrets`, readable only by your user (like SSH
+keys). The keychain would tie them to the exact build that saved them: without an
+Apple team ID, every update would ask for the Mac's password again. On the PC, the
+service keeps its key, the password check data and the trusted Macs in a folder only
+SYSTEM and administrators can open, with the secrets encrypted by Windows (DPAPI).
+
+On Windows the WebSocket first tries a direct TLS connection with `TCP_NODELAY`;
+if that fails (proxy-only network, TLS inspection), it uses WinHTTP, which brings the
+system proxy settings, proxy authentication and the Windows certificate store.
+
+## Video
+
+* **Capture**: DXGI Desktop Duplication on the adapter that owns the display, in the
+  agent process, which runs as SYSTEM on the active console session. It follows the
+  input desktop, so the lock screen, UAC prompts and Ctrl+Alt+Del screens are visible
+  and usable.
+* **Encode**: BGRA → NV12 on the GPU (D3D11 video processor), then the Media
+  Foundation hardware encoder (Intel Quick Sync, AMD, NVIDIA) in low-latency CBR,
+  no B-frames, on-demand keyframes. OpenH264 is the fallback. HEVC is used when both
+  ends support it.
+* **Frame rate**: the Mac asks for its screen's rate. On a ProMotion screen the
+  virtual monitor runs at 120 Hz and up to 120 frames a second follow (113 measured
+  on a CI PC at 800×600, where encoding is in software; 60 at 60 Hz). A hardware
+  encoder that refuses 120 is used at 60.
+* **Only changes are sent**: an idle desktop sends nothing, then three refinement
+  frames (at 150 ms, 450 ms and 1.2 s) sharpen the last image.
+* **Fitting the Mac's window**: the Mac asks for the size of its window (the whole
+  screen in full screen, below the camera housing). The host shows the desktop on
+  a virtual monitor of exactly that size (Virtual Display Driver, MIT, signed by
+  SignPath; see `crates/glide-host/driver`), at 100 % scale, and the PC's own
+  screens go dark until 3 s after the Mac leaves. New sizes are added to the
+  driver's list, which needs a restart of the virtual device (about a second).
+  Without the driver the PC's own screen switches to its largest mode of the same
+  shape. Video sizes are even, so the Mac asks for the next even size and crops
+  the odd point rather than leave a black line; it draws the picture at a whole
+  scale on whole pixels.
+* **Lid closed**: the service sets the lid action to "do nothing" (the previous
+  setting is restored on uninstall) and holds a system-required power request, so
+  the PC stays reachable; with no screen on, the virtual monitor is the picture.
+* **Order**: each frame travels on its own QUIC stream and ranks below the frame
+  before it, so frames finish in order. A frame that still arrives early waits a
+  few round trips for the one before it; only a frame that never comes costs a
+  keyframe.
+* **Pacing**: the client acknowledges each frame. The host keeps about one round
+  trip of frames in flight and lowers the bitrate when acknowledgements show
+  queueing, so latency stays low instead of buffering.
+* **Mac**: Annex-B → AVCC, VideoToolbox hardware decode to IOSurface-backed NV12,
+  then a Metal pass (Catmull-Rom when enlarging, box filter when shrinking, BT.709 →
+  sRGB) into a `CAMetalLayer` with two drawables, always showing the newest frame.
+  Decode plus draw takes about 4 ms.
+
+## Input
+
+* Mouse moves travel as unreliable datagrams (the newest position wins); clicks,
+  wheel and keys travel reliably and in order. On the PC they go from the pipe
+  straight to the input thread, never waiting behind capture or encoding.
+* `glide-cli --probe N` times input to picture: a key typed into Notepad until the
+  frame that shows it. With the viewer on the PC itself and software encoding at
+  1080p the median is about 28 ms.
+* Keys are sent as set-1 scancodes, so the PC's own keyboard layout applies. In Mac
+  mode, ⌘ shortcuts become Ctrl shortcuts, ⌘ alone opens Start, ⌥-characters are
+  sent as text, and ⌃⌥⌦ sends Ctrl+Alt+Del (the real secure attention sequence).
+* The remote cursor's shape is shown as the Mac's own cursor, so pointing never lags.
+
+## Diagnostics
+
+* The Mac keeps the last session's figures in
+  `~/Library/Application Support/Glide/last-session.json`: the PC's version, the
+  connection (direct or relay), round trip and latency, the highest frame rate,
+  the encoder, the picture size asked for and received, and the PC's screen
+  ("Virtual display" while Glide's virtual monitor is in use) with its refresh
+  rate. No picture or typed text.
+* `glide-cli --scroll-test S` scrolls a long document and reports the frame rate
+  and the gaps between frames (hitches: gaps over three frame times). To a PC on
+  another continent at 120 fps: 115 fps, median gap 8.4 ms, longest 26 ms, no
+  hitches.
+* Health report. About two minutes after the service starts (so after every
+  update), a little after each session and once a day, the PC tests what Glide
+  can use on it and posts the result to the relay, sealed (Noise N) to a key whose
+  private half stays on the release Mac; the relay only holds ciphertext, and only
+  the PC bound to the ID can replace it. It covers: the hardware encoders (HEVC
+  and H.264 at 1920 × 1080, 120 and 60 fps, on synthetic frames, as SYSTEM in the
+  console session like a real session) and the software one; the virtual display
+  driver (installed version, device state, the last size it worked at, any
+  failure); the lid action and Modern Standby; test signing, Secure Boot, memory
+  integrity and Smart App Control; and Glide's log lines about displays,
+  encoders, sessions and updates, without Mac names or IP addresses. Read it with
+  `curl -s <relay>/v1/h/<id>/report | glide-release open-report <report key>`.
+
+## Clipboard and sound
+
+* Clipboard: text, HTML, RTF and images both ways, checked every 250 ms; concealed
+  (password manager) items are never sent.
+* Sound: WASAPI loopback of the PC's default output, 48 kHz stereo, Opus in 10 ms
+  packets (a pure-Rust libopus build), a 30–120 ms jitter buffer on the Mac and
+  `AVAudioEngine` for output.
+
+## SSH
+
+`ssh <name>` on the Mac reaches the PC without any port open on it:
+
+* Glide's entry in `~/.ssh/config` makes `Glide --ssh-proxy <ID>` ssh's
+  ProxyCommand. That mode of the app's executable reads the saved PCs and the device
+  key, connects like a session, and sends `OpenTunnel { service: "ssh" }` instead of
+  `Start`. From then on the session carries the SSH bytes as `TunnelData` both ways,
+  over the relay or the direct path. The Mac rewrites its part of the file (at the
+  top, ending in `Host *`) whenever the saved PCs change, and only that part.
+* For each tunnel the service starts `glide.exe --ssh-session` as the user signed in
+  on the console (`WTSQueryUserToken`), on pipes. That process is an SSH server
+  (russh) on its stdin and stdout, with a host key derived from the PC's identity,
+  so it stays the same across updates. Glide has already authenticated the Mac, so
+  SSH asks for nothing.
+* A terminal is PowerShell in a ConPTY. Commands run through
+  `powershell -EncodedCommand`, with UTF-8 output and the command's exit code.
+  SFTP (and `scp`) uses paths like Windows' OpenSSH (`/C:/Users/me`; `/` lists the
+  drives). Port forwarding only reaches the PC's own localhost.
+* `SSH_CONNECTION` is set, so tools that sign in through a browser print the link
+  instead of opening a browser on the PC.
+
+A PC older than 1.1.0 can't read the tunnel messages, so the Mac checks
+`HostInfo.version` first and says the PC needs to update.
+
+## Updates
+
+`scripts/release.sh x.y.z` builds both apps, signs them and publishes on the relay:
+
+* `update/windows.json`: version, SHA-256 and an Ed25519 signature. The service checks
+  90 s after it starts and then every 15 minutes, downloads, verifies, waits until
+  no session or SSH connection is open, swaps its executable and lets the service
+  manager restart it.
+* `update/appcast.xml`: a Sparkle feed signed with the same key (EdDSA). The Mac app
+  checks every hour, downloads updates silently and installs them when Glide is idle
+  in the background, or when it quits.
+
+The Mac app is signed with a self-signed certificate kept in a dedicated keychain, so
+its code identity stays the same from one release to the next.
+
+The relay's address isn't in the repository. Builds take it from `GLIDE_RELAY_URL`
+(`https://relay.invalid` without it); `scripts/release.sh` reads it from the release
+secrets and checks that both apps and the update feed have it before publishing.
+
+## Repository
+
+| Path | What |
+| --- | --- |
+| `crates/glide-core` | protocol, crypto, relay client, sessions, QUIC, audio codec |
+| `crates/glide-client` | client library with a C API (`include/glide.h`) and `glide-cli` |
+| `crates/glide-host` | Windows host; also a synthetic test host on any OS |
+| `crates/glide-tools` | `glide-release`: signing keys and update manifests |
+| `mac/` | Mac app (XcodeGen project) |
+| `server/` | Cloudflare Worker: relay, download page, update files |

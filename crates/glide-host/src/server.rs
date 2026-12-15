@@ -1,0 +1,355 @@
+//! Host session side: keeps the relay listen socket, admits clients and
+//! bridges each session to a media engine.
+
+use crate::config::ConfigStore;
+use crate::engine::{AgentCmd, AgentEvent, Backend, EngineLink};
+use glide_core::auth::{HostAccepted, host_accept};
+use glide_core::relay::{Notice, Relay, unix_now};
+use glide_core::session::{Incoming, PathKind};
+use glide_core::ws::{self, WsIn};
+use glide_core::*;
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{oneshot, watch};
+use tracing::{info, warn};
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct HostStatus {
+    pub id: String,
+    pub online: bool,
+    pub error: Option<String>,
+    pub session: Option<SessionStatus>,
+    /// Open SSH connections.
+    pub tunnels: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionStatus {
+    pub name: String,
+    pub path: String,
+    pub since: u64,
+}
+
+pub struct Host {
+    store: Arc<ConfigStore>,
+    backend: Arc<dyn Backend>,
+    status: watch::Sender<HostStatus>,
+    active: Mutex<Option<(u64, oneshot::Sender<String>)>>,
+    next_session: std::sync::atomic::AtomicU64,
+    reconnect: tokio::sync::Notify,
+}
+
+impl Host {
+    pub fn new(store: Arc<ConfigStore>, backend: Arc<dyn Backend>) -> Arc<Host> {
+        let id = store.snapshot().host_id;
+        let (status, _) = watch::channel(HostStatus { id, ..Default::default() });
+        Arc::new(Host { store, backend, status, active: Mutex::new(None), next_session: 1.into(), reconnect: tokio::sync::Notify::new() })
+    }
+
+    pub fn store(&self) -> &Arc<ConfigStore> {
+        &self.store
+    }
+
+    pub fn status(&self) -> watch::Receiver<HostStatus> {
+        self.status.subscribe()
+    }
+
+    /// Reopen the relay listener (after the relay URL changed).
+    pub fn reconnect(&self) {
+        self.reconnect.notify_one();
+    }
+
+    /// End the active session, if any.
+    pub fn disconnect(&self, reason: &str) {
+        if let Some((_, kick)) = self.active.lock().unwrap().take() {
+            let _ = kick.send(reason.to_string());
+        }
+    }
+
+    /// Keep a listen socket open on the relay forever.
+    pub async fn run(self: Arc<Self>) {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let cfg = self.store.snapshot();
+            let relay = Relay::new(&cfg.relay);
+            let url = relay.listen_url(&cfg.host_id, &self.store.identity(), &host_name());
+            match ws::connect(&url).await {
+                Ok((tx, mut rx)) => {
+                    info!("listening on relay as {}", format_id(&cfg.host_id));
+                    backoff = Duration::from_secs(1);
+                    self.status.send_modify(|s| {
+                        s.online = true;
+                        s.error = None;
+                    });
+                    let mut ping = tokio::time::interval(Duration::from_secs(20));
+                    let mut last_rx = tokio::time::Instant::now();
+                    loop {
+                        tokio::select! {
+                            m = rx.recv() => {
+                                last_rx = tokio::time::Instant::now();
+                                match m {
+                                    Some(WsIn::Text(t)) => {
+                                        if let Some(n) = Notice::parse(&t) {
+                                            if n.t == "incoming" {
+                                                let sid = n.sid.unwrap_or_default();
+                                                let name = n.name.unwrap_or_default();
+                                                let ip = n.ip.unwrap_or_default();
+                                                info!("incoming session from {name} ({ip})");
+                                                tokio::spawn(self.clone().handle_incoming(sid, name));
+                                            }
+                                        }
+                                    }
+                                    Some(WsIn::Binary(_)) => {}
+                                    Some(WsIn::Closed(r)) => { warn!("listen socket closed: {r}"); break; }
+                                    None => break,
+                                }
+                            }
+                            _ = self.reconnect.notified() => {
+                                info!("relay settings changed, reconnecting");
+                                break;
+                            }
+                            _ = ping.tick() => {
+                                if last_rx.elapsed() > Duration::from_secs(70) {
+                                    warn!("listen socket silent, reconnecting");
+                                    break;
+                                }
+                                let _ = tx.try_send_text("ping".into());
+                            }
+                        }
+                    }
+                    tx.close().await;
+                }
+                Err(e) => {
+                    warn!("relay listen failed: {e:#}");
+                    self.status.send_modify(|s| {
+                        s.online = false;
+                        s.error = Some(format!("{e:#}"));
+                    });
+                }
+            }
+            self.status.send_modify(|s| s.online = false);
+            tokio::time::sleep(backoff + Duration::from_millis(rand::random::<u64>() % 500)).await;
+            backoff = (backoff * 2).min(Duration::from_secs(20));
+        }
+    }
+
+    async fn handle_incoming(self: Arc<Self>, sid: String, name: String) {
+        let cfg = self.store.snapshot();
+        let relay = Relay::new(&cfg.relay);
+        let identity = self.store.identity();
+        let backend = self.backend.clone();
+        let mut acc = match host_accept(&relay, &cfg.host_id, &sid, &identity, &*self.store, || backend.host_info()).await {
+            Ok(acc) => acc,
+            Err(e) => {
+                warn!("session from {name} not admitted: {e:#}");
+                return;
+            }
+        };
+        // The first message says what the Mac wants: a remote desktop
+        // (`Start`) or, from 1.1.0, a tunnel.
+        match tokio::time::timeout(Duration::from_secs(30), acc.incoming.recv()).await {
+            Ok(Some(Incoming::Msg(Msg::OpenTunnel { service }))) => self.run_tunnel(acc, service).await,
+            Ok(Some(first)) => self.run_session(acc, first).await,
+            Ok(None) => {}
+            Err(_) => acc.session.close("Nothing was asked for"),
+        }
+    }
+
+    async fn run_tunnel(self: Arc<Self>, acc: HostAccepted, service: String) {
+        let HostAccepted { session, mut incoming, client } = acc;
+        if service != crate::ssh::SERVICE {
+            session.send(&Msg::TunnelRefused { reason: format!("This PC doesn't offer {service}.") });
+            session.close("Unknown service");
+            return;
+        }
+        let helper = match self.backend.spawn_ssh() {
+            Ok(h) => h,
+            Err(e) => {
+                warn!("ssh for {} refused: {e:#}", client.name);
+                session.send(&Msg::TunnelRefused { reason: format!("{e:#}") });
+                session.close("SSH unavailable");
+                return;
+            }
+        };
+        info!("ssh session started with {} ({} {})", client.name, client.os, client.version);
+        session.send(&Msg::TunnelOpened);
+        session.start_direct();
+        self.status.send_modify(|s| s.tunnels += 1);
+        let seed = crate::ssh::host_key_seed(&self.store.identity());
+        let reason = crate::ssh::tunnel::run(&session, &mut incoming, helper, seed).await;
+        self.status.send_modify(|s| s.tunnels = s.tunnels.saturating_sub(1));
+        info!("ssh session with {} ended: {reason}", client.name);
+        session.close(&reason);
+    }
+
+    async fn run_session(self: Arc<Self>, acc: HostAccepted, first: Incoming) {
+        let HostAccepted { session, mut incoming, client } = acc;
+        let mut first = Some(first);
+        let n = self.next_session.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (kick_tx, mut kick_rx) = oneshot::channel::<String>();
+        if let Some((_, old)) = self.active.lock().unwrap().replace((n, kick_tx)) {
+            let _ = old.send("Another device connected".into());
+        }
+        info!("session started with {} ({} {})", client.name, client.os, client.version);
+        self.status.send_modify(|s| {
+            s.session = Some(SessionStatus { name: client.name.clone(), path: "relay".into(), since: unix_now() })
+        });
+        session.start_direct();
+
+        let mut link: Option<EngineLink> = None;
+        let mut start: Option<StartParams> = None;
+        let mut reopen_at: Option<tokio::time::Instant> = None;
+        let mut direct = false;
+        let reason = loop {
+            let ev = async {
+                match link.as_mut() {
+                    Some(l) => l.events.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let reopen = async {
+                match reopen_at {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                r = &mut kick_rx => {
+                    break r.unwrap_or_else(|_| "Disconnected".into());
+                }
+                inc = async { match first.take() { Some(i) => Some(i), None => incoming.recv().await } } => match inc {
+                    Some(Incoming::Msg(m)) => {
+                        let cmd = match m {
+                            Msg::Input(e) => Some(AgentCmd::Input(e)),
+                            Msg::FrameAck { id } => Some(AgentCmd::Ack { id }),
+                            Msg::Ping { t_us } => {
+                                session.send_dgram(&Msg::Pong { t_us, host_us: now_us() });
+                                None
+                            }
+                            Msg::Start(p) => {
+                                start = Some(p.clone());
+                                if link.is_none() {
+                                    match self.backend.open() {
+                                        Ok(l) => link = Some(l),
+                                        Err(e) => {
+                                            warn!("engine failed to start: {e:#}");
+                                            reopen_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                                        }
+                                    }
+                                }
+                                if let Some(l) = &link {
+                                    l.cmd.send(AgentCmd::SetPath(direct));
+                                }
+                                Some(AgentCmd::Start(p))
+                            }
+                            Msg::RequestKeyframe => Some(AgentCmd::RequestKeyframe),
+                            Msg::SelectDisplay { id } => {
+                                if let Some(s) = &mut start { s.display = Some(id); }
+                                Some(AgentCmd::SelectDisplay(id))
+                            }
+                            Msg::SetResolution { id, width, height } => Some(AgentCmd::SetResolution { id, width, height }),
+                            Msg::RestoreResolution { id } => Some(AgentCmd::RestoreResolution { id }),
+                            Msg::Clipboard { items } => Some(AgentCmd::Clipboard(items)),
+                            Msg::SetClipboardMode { mode } => {
+                                if let Some(s) = &mut start { s.clipboard = mode; }
+                                Some(AgentCmd::SetClipboardMode(mode))
+                            }
+                            Msg::SetAudio { sound } => {
+                                if let Some(s) = &mut start { s.sound = sound; }
+                                Some(AgentCmd::SetAudio(sound))
+                            }
+                            Msg::SetMaxBitrate { kbps } => Some(AgentCmd::SetMaxBitrate(kbps)),
+                            Msg::Unlock { secret } => Some(AgentCmd::Unlock(secret)),
+                            Msg::SecureAttention => Some(AgentCmd::SecureAttention),
+                            Msg::Bye { reason } => break format!("Client left: {reason}"),
+                            _ => None,
+                        };
+                        if let (Some(cmd), Some(l)) = (cmd, &link) {
+                            l.cmd.send(cmd);
+                        }
+                    }
+                    Some(Incoming::Path(p)) => {
+                        direct = p != PathKind::Relay;
+                        info!("path is now {p:?}");
+                        if let Some(l) = &link { l.cmd.send(AgentCmd::SetPath(direct)); }
+                        let name = match p { PathKind::Relay => "relay", PathKind::Direct => "direct", PathKind::DirectLan => "lan" };
+                        self.status.send_modify(|s| if let Some(ss) = &mut s.session { ss.path = name.into(); });
+                    }
+                    Some(Incoming::Video(..)) | Some(Incoming::Audio(..)) => {}
+                    Some(Incoming::Closed(r)) => break r,
+                    None => break "Connection closed".into(),
+                },
+                ev = ev => match ev {
+                    Some(AgentEvent::Video { header, data }) => {
+                        if let Ok((h, _)) = VideoHeader::read(&header) {
+                            if !session.send_video(&h, &data) {
+                                if let Some(l) = &link { l.cmd.send(AgentCmd::RequestKeyframe); }
+                            }
+                        }
+                    }
+                    Some(AgentEvent::Audio { seq, data }) => session.send_audio(&AudioHeader { seq }, &data),
+                    Some(AgentEvent::Cursor { id, visible, shape }) => session.send(&Msg::Cursor { id, visible, shape }),
+                    Some(AgentEvent::Clipboard(items)) => session.send(&Msg::Clipboard { items }),
+                    Some(AgentEvent::HostInfo(h)) => session.send(&Msg::HostInfo(h)),
+                    Some(AgentEvent::Stats(s)) => session.send_dgram(&Msg::Stats(s)),
+                    Some(AgentEvent::Exited(why)) => {
+                        warn!("engine exited: {why}");
+                        link = None;
+                        reopen_at = Some(tokio::time::Instant::now() + Duration::from_millis(400));
+                    }
+                    None => {
+                        warn!("engine channel closed");
+                        link = None;
+                        reopen_at = Some(tokio::time::Instant::now() + Duration::from_millis(400));
+                    }
+                },
+                _ = reopen => {
+                    reopen_at = None;
+                    if let Some(p) = start.clone() {
+                        match self.backend.open() {
+                            Ok(l) => {
+                                l.cmd.send(AgentCmd::SetPath(direct));
+                                l.cmd.send(AgentCmd::Start(p));
+                                link = Some(l);
+                                session.send(&Msg::HostInfo(self.backend.host_info()));
+                            }
+                            Err(e) => {
+                                warn!("engine restart failed: {e:#}");
+                                reopen_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        info!("session with {} ended: {reason}", client.name);
+        if let Some(l) = &link {
+            l.cmd.send(AgentCmd::Shutdown);
+        }
+        self.backend.session_ended();
+        session.close(&reason);
+        let mut active = self.active.lock().unwrap();
+        if active.as_ref().is_some_and(|(id, _)| *id == n) {
+            *active = None;
+            self.status.send_modify(|s| s.session = None);
+        }
+    }
+}
+
+pub fn host_name() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(n) = std::env::var("COMPUTERNAME") {
+            return n;
+        }
+    }
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().trim_end_matches(".local").to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "PC".into())
+}

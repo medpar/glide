@@ -1,0 +1,306 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// The remote screen: Metal-backed video, mouse/keyboard capture and the
+/// remote cursor drawn as the local (hardware) cursor.
+final class SessionView: NSView {
+    let renderer: Renderer
+    let keyboard = KeyboardMapper()
+    weak var session: RemoteSession?
+    /// Remote frame size in pixels.
+    var videoSize = CGSize(width: 1920, height: 1080) {
+        didSet { if videoSize != oldValue { window?.invalidateCursorRects(for: self) } }
+    }
+    var inputEnabled = false {
+        didSet {
+            if !inputEnabled { releaseKeys() }
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    var onSAS: (() -> Void)?
+
+    private var cursorImages: [UInt64: CursorImage] = [:]
+    private var cursors: [UInt64: NSCursor] = [:]
+    private var cursorID: UInt64 = 0
+    private var cursorVisible = true
+    private var scrollX = 0.0
+    private var scrollY = 0.0
+    private var monitor: Any?
+    private var lastCaps: Bool?
+    private static let blankCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
+
+    init(renderer: Renderer) {
+        self.renderer = renderer
+        super.init(frame: NSRect(x: 0, y: 0, width: 960, height: 600))
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func makeBackingLayer() -> CALayer { renderer.layer }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var isOpaque: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    // MARK: Geometry
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateDrawableSize()
+        cursors.removeAll() // rebuilt at the new scale
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        renderer.layer.contentsScale = window?.backingScaleFactor ?? 2
+        updateDrawableSize()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        renderer.layer.contentsScale = window?.backingScaleFactor ?? 2
+        updateDrawableSize()
+        installMonitor()
+    }
+
+    private func updateDrawableSize() {
+        let scale = window?.backingScaleFactor ?? 2
+        renderer.resize(CGSize(width: bounds.width * scale, height: bounds.height * scale))
+    }
+
+    /// The part of the view showing the remote screen (aspect fit), placed
+    /// exactly as the renderer draws it (one to one on whole pixels when the
+    /// PC matches the window).
+    var videoRect: CGRect {
+        let vw = max(videoSize.width, 1), vh = max(videoSize.height, 1)
+        let px = window?.backingScaleFactor ?? 1
+        let dw = bounds.width * px, dh = bounds.height * px
+        let fit = PictureFit(video: CGSize(width: vw, height: vh), drawable: CGSize(width: dw, height: dh))
+        let w = vw * fit.scale, h = vh * fit.scale
+        return CGRect(x: fit.x / px, y: (dh - h - fit.top) / px, width: w / px, height: h / px)
+    }
+
+    private func remotePoint(_ e: NSEvent) -> (UInt16, UInt16) {
+        let p = convert(e.locationInWindow, from: nil)
+        let r = videoRect
+        let nx = min(max((p.x - r.minX) / r.width, 0), 1)
+        let ny = min(max((r.maxY - p.y) / r.height, 0), 1)
+        return (UInt16(nx * 65535), UInt16(ny * 65535))
+    }
+
+    // MARK: Cursor
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: inputEnabled ? currentCursor : .arrow)
+    }
+
+    private var currentCursor: NSCursor {
+        guard cursorVisible else { return SessionView.blankCursor }
+        if let c = cursors[cursorID] { return c }
+        guard let img = cursorImages[cursorID] else { return .arrow }
+        let c = makeCursor(img)
+        cursors[cursorID] = c
+        return c
+    }
+
+    /// Any thread.
+    func updateCursor(id: UInt64, visible: Bool, image: CursorImage?) {
+        DispatchQueue.main.async { [self] in
+            if let image {
+                cursorImages[image.id] = image
+                cursors[image.id] = nil
+                if cursorImages.count > 64 { cursorImages = [image.id: image]; cursors.removeAll() }
+            }
+            cursorID = id
+            cursorVisible = visible
+            window?.invalidateCursorRects(for: self)
+            if inputEnabled, let w = window, w.isKeyWindow, isMouseInside() {
+                currentCursor.set()
+            }
+        }
+    }
+
+    private func isMouseInside() -> Bool {
+        guard let w = window else { return false }
+        let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
+        return bounds.contains(p)
+    }
+
+    private func makeCursor(_ c: CursorImage) -> NSCursor {
+        guard let provider = CGDataProvider(data: c.rgba as CFData),
+              let cg = CGImage(width: c.width, height: c.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: c.width * 4,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return .arrow }
+        // Show the cursor at the same size as the remote screen is drawn.
+        let pointsPerPixel = videoRect.width / max(videoSize.width, 1)
+        let size = NSSize(width: CGFloat(c.width) * pointsPerPixel, height: CGFloat(c.height) * pointsPerPixel)
+        let img = NSImage(cgImage: cg, size: size)
+        let hot = NSPoint(x: CGFloat(c.hotX) * pointsPerPixel, y: CGFloat(c.hotY) * pointsPerPixel)
+        return NSCursor(image: img, hotSpot: hot)
+    }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate], owner: self))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        (inputEnabled ? currentCursor : NSCursor.arrow).set()
+    }
+
+    private func move(_ e: NSEvent) {
+        guard inputEnabled, let session else { return }
+        let (x, y) = remotePoint(e)
+        session.mouseMove(x: x, y: y)
+    }
+
+    /// Left and right swapped on the PC (the PC's Edit sheet).
+    var swapButtons = false
+
+    private func button(_ b: UInt8, _ down: Bool, _ e: NSEvent) {
+        guard inputEnabled, let session else { return }
+        let (x, y) = remotePoint(e)
+        session.mouseButton(swapButtons && b < 2 ? 1 - b : b, down: down, x: x, y: y)
+    }
+
+    override func mouseMoved(with e: NSEvent) { move(e) }
+    override func mouseDragged(with e: NSEvent) { move(e) }
+    override func rightMouseDragged(with e: NSEvent) { move(e) }
+    override func otherMouseDragged(with e: NSEvent) { move(e) }
+
+    override func mouseDown(with e: NSEvent) {
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        button(0, true, e)
+    }
+    override func mouseUp(with e: NSEvent) { button(0, false, e) }
+    override func rightMouseDown(with e: NSEvent) { button(1, true, e) }
+    override func rightMouseUp(with e: NSEvent) { button(1, false, e) }
+    override func otherMouseDown(with e: NSEvent) { if let b = otherButton(e) { button(b, true, e) } }
+    override func otherMouseUp(with e: NSEvent) { if let b = otherButton(e) { button(b, false, e) } }
+
+    private func otherButton(_ e: NSEvent) -> UInt8? {
+        switch e.buttonNumber {
+        case 2: 2
+        case 3: 3
+        case 4: 4
+        default: nil
+        }
+    }
+
+    override func scrollWheel(with e: NSEvent) {
+        guard inputEnabled, let session else { return }
+        if e.phase == .began || e.phase == .mayBegin { scrollX = 0; scrollY = 0 }
+        if e.hasPreciseScrollingDeltas {
+            // Trackpad: about 40 points of travel per wheel notch.
+            scrollY += e.scrollingDeltaY * 3
+            scrollX += e.scrollingDeltaX * 3
+        } else {
+            scrollY += e.scrollingDeltaY * 120
+            scrollX += e.scrollingDeltaX * 120
+        }
+        let dy = Int16(clamping: Int(scrollY))
+        let dx = Int16(clamping: Int(scrollX))
+        guard dx != 0 || dy != 0 else { return }
+        scrollY -= Double(dy)
+        scrollX -= Double(dx)
+        session.wheel(dx: -dx, dy: dy)
+    }
+
+    // MARK: Keyboard
+
+    /// Key events are taken before AppKit's menu shortcuts so ⌘C, ⌘W… reach
+    /// the PC; a few app shortcuts stay with the Mac.
+    private func installMonitor() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] e in
+            guard let self, self.capturesKeys(e) else { return e }
+            return self.handleKey(e) ? nil : e
+        }
+    }
+
+    private func capturesKeys(_ e: NSEvent) -> Bool {
+        guard inputEnabled, let w = window, e.window === w, w.isKeyWindow, w.attachedSheet == nil, w.firstResponder === self else { return false }
+        return true
+    }
+
+    private func isReserved(_ e: NSEvent) -> Bool {
+        let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard f.contains(.command) else { return false }
+        let key = e.charactersIgnoringModifiers?.lowercased() ?? ""
+        let code = Int(e.keyCode)
+        if f.contains(.control) && code == kVK_ANSI_F { return true } // full screen
+        if f.contains(.control) || f.contains(.shift) { return false }
+        switch key {
+        case "q", "h", ",", "`": return true
+        default: return false
+        }
+    }
+
+    private func handleKey(_ e: NSEvent) -> Bool {
+        switch e.type {
+        case .flagsChanged:
+            let caps = e.modifierFlags.contains(.capsLock)
+            if caps != lastCaps {
+                lastCaps = caps
+                session?.lockKeys(caps: caps, num: true)
+            }
+            send(keyboard.flagsChanged(e))
+            return true
+        case .keyDown:
+            if isReserved(e) { return false }
+            send(keyboard.keyDown(e))
+            return true
+        case .keyUp:
+            if isReserved(e) { return false }
+            send(keyboard.keyUp(e))
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func send(_ outputs: [KeyboardMapper.Output]) {
+        guard let session else { return }
+        for o in outputs {
+            switch o {
+            case let .key(sc, down): session.key(sc, down: down)
+            case let .text(t): session.text(t)
+            case .sas: onSAS?()
+            }
+        }
+    }
+
+    /// Test runs: feeds a synthetic key event through the normal keyboard path
+    /// (the window can't take focus while the Mac is locked).
+    func testKey(_ e: NSEvent) {
+        _ = handleKey(e)
+    }
+
+    func releaseKeys() {
+        send(keyboard.releaseAll())
+        session?.releaseAll()
+    }
+
+    func syncLockKeys() {
+        let caps = NSEvent.modifierFlags.contains(.capsLock)
+        lastCaps = caps
+        session?.lockKeys(caps: caps, num: true)
+    }
+
+    // Swallow keys AppKit would otherwise beep on.
+    override func keyDown(with event: NSEvent) {}
+    override func keyUp(with event: NSEvent) {}
+}
