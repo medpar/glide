@@ -84,9 +84,9 @@ gh run download <run-id>    # artifacts: pc-logs, mac-shots (last-session-fullsc
 ```
 
 - The repository is public, and so are workflow logs and artifacts. `pc-check.yml` and
-  `e2e.yml` reach the production relay through the `GLIDE_RELAY_URL` secret: GitHub masks it
-  in logs, and the workflows strip it from artifacts before uploading them. Never pass a real
-  PC's ID or password to a workflow.
+  `e2e.yml` reach the production relay through the `GLIDE_RELAY_URL` secret. GitHub masks
+  its exact value in logs; the workflows also mask its bare hostname, and strip it from
+  artifacts before uploading them. Never pass a real PC's ID or password to a workflow.
 - Give every run a new random 9-digit ID. The relay ties an ID to the first PC that claims it
   and turns away any other PC with 403.
 - Job logs can only be read once the job has ended:
