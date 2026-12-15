@@ -31,6 +31,7 @@ pub mod tray {
 }
 
 use crate::engine::{AgentEvent, Backend, EngineLink};
+use std::os::windows::process::CommandExt;
 use std::sync::Arc;
 
 /// Engine in a thread of this process (console mode, tests).
@@ -127,17 +128,16 @@ fn message(text: &str, error: bool) {
 }
 
 fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x0800_0000)
 }
 
 /// Start the tray from the installed executable once this process has exited.
 pub fn relaunch_tray_after_exit() {
     let exe = install::installed_exe();
-    let _ = hidden(std::process::Command::new("cmd").args([
-        "/C",
-        &format!("ping 127.0.0.1 -n 3 > nul & start \"\" \"{}\" --tray", exe.display()),
-    ]))
+    let _ = hidden(std::process::Command::new("cmd").raw_arg(format!(
+        "/C ping 127.0.0.1 -n 3 > nul & start \"\" \"{}\" --tray",
+        exe.display()
+    )))
     .spawn();
 }
 
