@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/glide-core", "crates/glide-client", "crates/glide-host", "crates/glide-tools"]
+members = ["crates/glide-core", "crates/glide-client", "crates/glide-host", "crates/glide-tools", "crates/glide-camera"]
 
 [workspace.package]
-version = "1.2.1"
+version = "1.3.0"
 edition = "2024"
 license = "LicenseRef-Proprietary"
 publish = false

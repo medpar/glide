@@ -7,6 +7,7 @@ use glide_core::*;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
+use tracing::{info, warn};
 
 pub struct SyntheticBackend;
 
@@ -100,7 +101,99 @@ impl Drop for ToneStream {
     }
 }
 
+/// The Mac's microphone and camera on the synthetic host: decoded and
+/// counted, so a test can see they arrive intact.
+struct SynthDevices {
+    mic_packets: u64,
+    mic_level: f32,
+    mic_dec: Option<glide_core::audio::Decoder>,
+    pcm: Vec<f32>,
+    cam: Option<crate::devices::CameraDecoder>,
+    cam_frames: u64,
+    cam_size: (u32, u32),
+    keys: crate::devices::KeyRequests,
+    logged: Instant,
+}
+
+impl SynthDevices {
+    fn new() -> SynthDevices {
+        SynthDevices {
+            mic_packets: 0,
+            mic_level: 0.0,
+            mic_dec: None,
+            pcm: Vec::new(),
+            cam: None,
+            cam_frames: 0,
+            cam_size: (0, 0),
+            keys: crate::devices::KeyRequests::new(),
+            logged: Instant::now(),
+        }
+    }
+
+    fn offer(&mut self, mic: bool, camera: bool, ev: &UnboundedSender<AgentEvent>) {
+        let state = |on: bool| if on { DeviceState::InUse } else { DeviceState::Unavailable("Not offered".into()) };
+        self.mic_dec = if mic { glide_core::audio::Decoder::new() } else { None };
+        self.cam = if camera { crate::devices::CameraDecoder::new().ok() } else { None };
+        let _ = ev.send(AgentEvent::Devices {
+            mic: state(mic),
+            camera: state(camera),
+            camera_format: camera.then_some(CameraFormat { width: 1280, height: 720, fps: 30 }),
+        });
+        if camera {
+            let _ = ev.send(AgentEvent::CameraKeyframe);
+        }
+    }
+
+    fn mic(&mut self, seq: u32, data: &[u8]) {
+        let Some(dec) = &mut self.mic_dec else { return };
+        self.pcm.clear();
+        if dec.decode(seq, data, &mut self.pcm) {
+            self.mic_packets += 1;
+            let rms = (self.pcm.iter().map(|s| s * s).sum::<f32>() / self.pcm.len().max(1) as f32).sqrt();
+            self.mic_level = self.mic_level.max(rms);
+        }
+        self.log();
+    }
+
+    fn camera(&mut self, key: bool, data: &[u8], ev: &UnboundedSender<AgentEvent>) {
+        let Some(cam) = &mut self.cam else { return };
+        let decoded = cam.decode(data, key).map(|p| p.map(|(w, h, _)| (w, h)));
+        match decoded {
+            Ok(Some((w, h))) => {
+                self.cam_frames += 1;
+                self.cam_size = (w, h);
+            }
+            Ok(None) if cam.need_key => {
+                if self.keys.allow() {
+                    let _ = ev.send(AgentEvent::CameraKeyframe);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!("{e:#}");
+                if self.keys.allow() {
+                    let _ = ev.send(AgentEvent::CameraKeyframe);
+                }
+            }
+        }
+        self.log();
+    }
+
+    fn log(&mut self) {
+        if self.logged.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.logged = Instant::now();
+        info!(
+            "devices: mic {} packets (level {:.3}), camera {} frames {}x{}",
+            self.mic_packets, self.mic_level, self.cam_frames, self.cam_size.0, self.cam_size.1
+        );
+        self.mic_level = 0.0;
+    }
+}
+
 fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: HostInfo) {
+    let mut devices = SynthDevices::new();
     let mut params: Option<StartParams> = None;
     let mut tone: Option<ToneStream> = None;
     let mut pacer = Pacer::new(0);
@@ -118,6 +211,7 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
     let mut refines = 0u32;
     let start = Instant::now();
     let motion = std::env::var_os("GLIDE_SYNTHETIC_MOTION").is_some();
+    let mut extras: Vec<SynthExtra> = Vec::new();
     loop {
         let wait = if params.is_some() { next_frame.saturating_duration_since(Instant::now()) } else { Duration::from_secs(1) };
         let first = match cmd_rx.recv_timeout(wait) {
@@ -178,7 +272,46 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
                         tone = (m == SoundMode::OnThisMac).then(|| ToneStream::start(ev.clone()));
                     }
                 }
-                AgentCmd::Shutdown => return,
+                AgentCmd::OfferDevices { mic, camera } => devices.offer(mic, camera, &ev),
+                AgentCmd::Mic { seq, data } => devices.mic(seq, &data),
+                AgentCmd::Camera { key, data } => devices.camera(key, &data, &ev),
+                AgentCmd::ExtraDisplays(specs) => {
+                    info!("extra displays: {}", specs.iter().map(|d| format!("{}x{} at {},{}", d.width, d.height, d.x, d.y)).collect::<Vec<_>>().join(", "));
+                    extras = specs.iter().take(3).enumerate().map(|(i, d)| SynthExtra::start(i as u8 + 1, d, ev.clone())).collect();
+                }
+                AgentCmd::InputOn { display, event } => {
+                    if let Some(x) = extras.iter().find(|x| x.display == display) {
+                        let screen = display;
+                        x.inputs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if let InputEvent::MouseButton { down: true, x: px, y: py, .. } = event {
+                            info!("display {}: click at {px},{py}", screen);
+                        }
+                    }
+                }
+                AgentCmd::DisplayAck { display, id } => {
+                    if let Some(x) = extras.iter().find(|x| x.display == display) {
+                        x.acked.store(id, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                AgentCmd::DisplayKeyframe(display) => {
+                    if let Some(x) = extras.iter().find(|x| x.display == display) {
+                        x.key.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                AgentCmd::Shutdown => {
+                    for x in &extras {
+                        info!(
+                            "display {}: {} frames, {} acked, {} input events",
+                            x.display,
+                            x.sent.load(std::sync::atomic::Ordering::Relaxed),
+                            x.acked.load(std::sync::atomic::Ordering::Relaxed),
+                            x.inputs.load(std::sync::atomic::Ordering::Relaxed)
+                        );
+                    }
+                    devices.logged = Instant::now() - Duration::from_secs(10);
+                    devices.log();
+                    return;
+                }
                 _ => {}
             }
         }
@@ -273,6 +406,79 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
             bytes_in_sec = 0;
             encode_us_sum = 0;
         }
+    }
+}
+
+/// An extra screen of the synthetic PC: a test pattern at 15 fps.
+struct SynthExtra {
+    display: u8,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    key: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    acked: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    sent: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    inputs: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl SynthExtra {
+    fn start(display: u8, d: &DisplaySpec, ev: UnboundedSender<AgentEvent>) -> SynthExtra {
+        use std::sync::atomic::*;
+        let x = SynthExtra {
+            display,
+            stop: Default::default(),
+            key: std::sync::Arc::new(AtomicBool::new(true)),
+            acked: std::sync::Arc::new(AtomicU32::new(u32::MAX)),
+            sent: Default::default(),
+            inputs: Default::default(),
+        };
+        let (stop, key, acked, sent) = (x.stop.clone(), x.key.clone(), x.acked.clone(), x.sent.clone());
+        let (w, h) = ((d.width.clamp(640, 3840) & !15) as usize, (d.height.clamp(480, 2160) & !15) as usize);
+        std::thread::spawn(move || {
+            let mut st = State::new(w, h);
+            let Ok(mut enc) = SoftEncoder::new(w, h, 4000, 15.0) else { return };
+            let mut id = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(66));
+                // Up to 4 frames unacknowledged.
+                if id.wrapping_sub(acked.load(Ordering::Relaxed).wrapping_add(1)) >= 4 && !key.load(Ordering::Relaxed) {
+                    continue;
+                }
+                st.frame = st.frame.wrapping_add(1);
+                st.draw(id, 4000);
+                if key.swap(false, Ordering::Relaxed) {
+                    enc.force_keyframe();
+                }
+                let t0 = Instant::now();
+                let Ok((data, k)) = enc.encode(&st.y, &st.u, &st.v, (st.w, st.w / 2, st.w / 2)) else { continue };
+                if data.is_empty() {
+                    continue;
+                }
+                let header = VideoHeader {
+                    frame_id: id,
+                    flags: if k { video_flags::KEYFRAME } else { 0 },
+                    codec: Codec::H264,
+                    width: w as u16,
+                    height: h as u16,
+                    capture_us: now_us(),
+                    encode_us: t0.elapsed().as_micros() as u32,
+                };
+                let mut buf = Vec::new();
+                header.write(&mut buf);
+                let mut hd = [0u8; VideoHeader::LEN];
+                hd.copy_from_slice(&buf);
+                id = id.wrapping_add(1);
+                sent.store(id, Ordering::Relaxed);
+                if ev.send(AgentEvent::DisplayVideo { display, header: hd, data }).is_err() {
+                    break;
+                }
+            }
+        });
+        x
+    }
+}
+
+impl Drop for SynthExtra {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

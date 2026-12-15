@@ -1,0 +1,26 @@
+[package]
+name = "glide-camera"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Glide Camera: the Media Foundation camera source Windows 11 loads for apps, showing the Mac's camera"
+
+# Built by glide-host's build script and embedded in glide.exe, which writes
+# it to Program Files and registers it. Windows' Frame Server loads it.
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.61"
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Media_KernelStreaming",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_SystemInformation",
+  "Win32_System_Variant",
+] }

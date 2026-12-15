@@ -114,6 +114,27 @@ pub fn set_exact(device: &str, w: u32, h: u32, hz: u32) -> bool {
     set(&dm)
 }
 
+/// Places screens on the desktop: (GDI name, left, top); the first becomes
+/// the main screen.
+pub fn arrange(places: &[(String, i32, i32)]) {
+    for (i, (device, x, y)) in places.iter().enumerate() {
+        let name = wide(device);
+        let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        dm.dmFields = DM_POSITION;
+        dm.Anonymous1.Anonymous2.dmPosition = windows::Win32::Foundation::POINTL { x: *x, y: *y };
+        let mut flags = CDS_UPDATEREGISTRY | CDS_NORESET;
+        if i == 0 {
+            flags |= CDS_SET_PRIMARY;
+        }
+        unsafe {
+            let _ = ChangeDisplaySettingsExW(PCWSTR(name.as_ptr()), Some(&dm), None, flags, None);
+        }
+    }
+    unsafe {
+        let _ = ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None);
+    }
+}
+
 fn apply(device: &str, w: u32, h: u32) -> bool {
     let name = wide(device);
     let mut dm = DEVMODEW {

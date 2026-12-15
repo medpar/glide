@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Glide: a remote desktop from your Mac to your Windows PC</title>
+  <meta name="description" content="Glide is a fast remote desktop from a Mac to a Windows 11 PC. Both ends dial out to a relay you host on Cloudflare, then switch to a direct QUIC connection when the network allows. No open ports, no VPN, no RDP.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" type="image/png" href="images/icon.png">
+  <link rel="apple-touch-icon" href="images/icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header wrap">
+    <a class="brand" href="./">
+      <img src="images/icon.png" width="28" height="28" alt="">
+      <span>Glide</span>
+    </a>
+    <nav aria-label="Page">
+      <ul>
+        <li class="nav-section"><a href="#features">What it does</a></li>
+        <li class="nav-section"><a href="#how">How it works</a></li>
+        <li class="nav-section"><a href="#build">Build your own</a></li>
+        <li><a href="https://github.com/medpar/glide">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero wrap" aria-labelledby="title">
+      <h1 id="title">A fast remote desktop from your Mac to your Windows&nbsp;PC.</h1>
+      <p class="lead">As simple as Windows App, and it gets through firewalls and proxies. Both ends dial out to a relay you host on Cloudflare, then switch to a direct connection when the network allows. No open ports, no VPN, no&nbsp;RDP.</p>
+      <p class="actions">
+        <a class="button" href="https://github.com/medpar/glide">View the source on GitHub</a>
+        <a class="quiet" href="#build">Build your own</a>
+      </p>
+      <p class="requirements">Needs a Mac with Apple silicon and macOS&nbsp;14 or later, and a Windows&nbsp;11&nbsp;PC.</p>
+
+      <picture class="shot">
+        <source srcset="images/home-dark.png" media="(prefers-color-scheme: dark)">
+        <img src="images/home-light.png" width="1092" height="752" fetchpriority="high"
+             alt="Glide’s main window, listing three saved PCs with their status.">
+      </picture>
+    </section>
+
+    <section class="section wrap" id="features" aria-labelledby="features-title">
+      <h2 id="features-title">What it does</h2>
+      <div class="features">
+        <div class="feature">
+          <h3>Native on the Mac.</h3>
+          <p>SwiftUI and AppKit, hardware video decoding drawn with Metal, and the PC’s pointer shown as the Mac’s own, so pointing never lags.</p>
+        </div>
+        <div class="feature">
+          <h3>Fits any screen, Retina sharp.</h3>
+          <p>The PC gets a virtual monitor the exact pixel size of your window or display, at matching Windows scaling and up to 120&nbsp;Hz, and it follows as you resize or move between displays. No black bars.</p>
+        </div>
+        <div class="feature">
+          <h3>Fast.</h3>
+          <p>Hardware H.264 or HEVC on the PC (Intel, AMD and NVIDIA, with OpenH264 as the fallback), frames paced by acknowledgements, and mouse moves sent as datagrams. Input-to-picture latency is measured on real Windows machines in CI.</p>
+        </div>
+        <div class="feature">
+          <h3>Every monitor.</h3>
+          <p>With Use all monitors, the PC gets one virtual monitor per Mac screen, each full screen in its own Space, laid out the way your screens are.</p>
+        </div>
+        <div class="feature">
+          <h3>Mac keyboard and trackpad.</h3>
+          <p>⌘C becomes Ctrl+C, ⌘ arrow keys snap windows and ⌃⌥⌦ sends Ctrl+Alt+Del. Scrolling is smooth to the pixel, pinching zooms, and a three-finger swipe moves between desktops.</p>
+        </div>
+        <div class="feature">
+          <h3>Your camera and microphone in calls.</h3>
+          <p>Teams, Zoom and other apps on the PC see the Mac’s camera and microphone, AirPods included, as their own. They only turn on while an app on the PC uses them.</p>
+        </div>
+        <div class="feature">
+          <h3>Files, clipboard and sound.</h3>
+          <p>Drop files from Finder into the open Explorer folder, or copy and paste them either way, at any size. Text, rich text and pictures go both ways too, and the PC’s sound plays on the Mac.</p>
+        </div>
+        <div class="feature">
+          <h3>Mac folders on the PC.</h3>
+          <p>Folders you choose show up on the PC as a drive, so Word and Excel open and save your Mac’s files in place.</p>
+        </div>
+        <div class="feature">
+          <h3>Locked, asleep or lid closed.</h3>
+          <p>The lock screen and UAC prompts work, Glide can type your saved Windows PIN, the PC stays reachable with its lid closed, and Wake on LAN wakes it from sleep.</p>
+        </div>
+        <div class="feature">
+          <h3>SSH built in.</h3>
+          <p><code>ssh my-pc</code> opens PowerShell on the PC through the same connection, with <code>scp</code>, <code>sftp</code> and port forwarding to the PC’s localhost.</p>
+        </div>
+        <div class="feature">
+          <h3>End-to-end encrypted.</h3>
+          <p>The relay only ever sees ciphertext (Noise). A Mac pairs once with the PC’s password (SPAKE2); after that the keys are pinned and it reconnects without asking.</p>
+        </div>
+        <div class="feature">
+          <h3>Updates itself.</h3>
+          <p>Both apps install signed updates on their own. The PC waits until no session is open.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section wrap" id="use" aria-labelledby="use-title">
+      <h2 id="use-title">Using Glide</h2>
+      <ol class="steps">
+        <li>On the PC, run <code>GlideSetup.exe</code> as an administrator and choose a password. Glide shows a 9-digit ID.</li>
+        <li>On the Mac, open Glide, click <kbd>+</kbd>, enter the ID and connect. The password is asked once.</li>
+        <li>Optionally, save your Windows PIN or password under Windows sign-in, so Glide can unlock the PC for you.</li>
+        <li>For SSH, run <code>ssh &lt;name&gt;</code> in Terminal, where <code>&lt;name&gt;</code> is the PC’s name in Glide. Copy SSH Command in the PC’s menu gives it to you.</li>
+      </ol>
+
+      <figure class="figure">
+        <picture class="shot">
+          <source srcset="images/edit-dark.png" media="(prefers-color-scheme: dark)">
+          <img src="images/edit-light.png" width="1092" height="752" loading="lazy" decoding="async"
+               alt="The Edit PC sheet over the main window, with fields for the PC ID and the Windows sign-in, and the Display tab open.">
+        </picture>
+        <figcaption>Each PC keeps its ID, an optional Windows sign-in and its own display settings.</figcaption>
+      </figure>
+    </section>
+
+    <section class="section wrap" id="how" aria-labelledby="how-title">
+      <h2 id="how-title">How it works</h2>
+      <p class="intro">Nothing on the PC waits for incoming connections. Glide runs there as a small Windows service that dials out to your relay, and the Mac dials the same relay.</p>
+
+      <div class="net" role="img" aria-label="The Mac and the Windows PC each connect out to the relay, a Cloudflare Worker, over a WebSocket on port 443. A dashed line joins the Mac and the PC directly: the QUIC connection they switch to when the network allows.">
+        <div class="node"><b>Mac</b><span>Glide.app</span></div>
+        <div class="link link-in-left"><span>WebSocket, port 443</span></div>
+        <div class="node"><b>Relay</b><span>Cloudflare Worker</span></div>
+        <div class="link link-in-right"><span>WebSocket, port 443</span></div>
+        <div class="node"><b>Windows PC</b><span>glide.exe service</span></div>
+        <div class="direct"><span>Direct QUIC when the network allows</span></div>
+      </div>
+
+      <ol class="steps">
+        <li>The PC keeps a connection open to the relay. Its 9-digit ID is random, and the relay binds it to the PC’s key the first time it’s used.</li>
+        <li>The Mac connects to the relay with that ID, and the relay joins the two connections.</li>
+        <li>Inside that pipe the two ends run a Noise handshake, so the relay only ever sees ciphertext. The first time, the Mac proves it knows the PC’s password with SPAKE2; after that each end pins the other’s key.</li>
+        <li>Meanwhile they look for a direct path through the network and open QUIC over it. Once it works, traffic moves across without losing anything, and the relay stays as a fallback.</li>
+      </ol>
+      <p class="prose">On networks that only let traffic out through a proxy, the PC uses Windows’ own proxy settings and certificate store.</p>
+      <p class="prose"><a href="https://github.com/medpar/glide/blob/main/docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a> follows a frame from the PC’s screen to the Mac’s, and a key press the other way.</p>
+    </section>
+
+    <section class="section wrap" id="build" aria-labelledby="build-title">
+      <h2 id="build-title">Build your own</h2>
+      <p class="intro">There’s no shared service. You deploy the relay to your own Cloudflare account, where its Worker and SQLite-backed Durable Object fit the free plan, and build both apps against it.</p>
+      <p class="prose">You’ll need Node.js, Rust with <code>cargo-xwin</code>, and Xcode with XcodeGen.</p>
+
+<pre class="code" tabindex="0" role="region" aria-label="Build commands"><code>git clone https://github.com/medpar/glide.git &amp;&amp; cd glide
+
+(cd server &amp;&amp; npm ci &amp;&amp; npx wrangler deploy)      <span class="comment"># shows your relay’s URL</span>
+export GLIDE_RELAY_URL=https://glide-relay.&lt;your-subdomain&gt;.workers.dev
+
+cargo xwin build --release -p glide-host --target x86_64-pc-windows-msvc   <span class="comment"># glide.exe</span>
+scripts/fetch-sparkle.sh &amp;&amp; (cd mac &amp;&amp; xcodegen generate)
+xcodebuild -project mac/Glide.xcodeproj -scheme Glide -configuration Release \
+  -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO GLIDE_RELAY_URL="$GLIDE_RELAY_URL" build</code></pre>
+
+      <p class="prose">Without <code>GLIDE_RELAY_URL</code>, builds point at <code>https://relay.invalid</code>.</p>
+      <p class="prose"><code>scripts/release.sh</code> does all of this, then signs both apps and publishes them with their update manifests on your relay. Its signing keys stay outside the repository; your own go in <code>GLIDE_UPDATE_KEY</code> and in <code>SUPublicEDKey</code> in the Mac app’s Info.plist.</p>
+      <p class="prose">The <a href="https://github.com/medpar/glide#readme">README</a> covers the rest, including a local relay and a synthetic test PC for development.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <img src="images/icon.png" width="20" height="20" alt="">
+        <span>Glide</span>
+      </div>
+      <ul class="footer-links">
+        <li><a href="https://github.com/medpar/glide">Source on GitHub</a></li>
+        <li><a href="https://github.com/medpar/glide#readme">README</a></li>
+        <li><a href="https://github.com/medpar/glide/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+      </ul>
+      <p>Built with <a href="https://github.com/VirtualDrivers/Virtual-Display-Driver">Virtual Display Driver</a>, <a href="https://sparkle-project.org">Sparkle</a>, <a href="https://github.com/quinn-rs/quinn">quinn</a>, <a href="https://github.com/mcginty/snow">snow</a>, <a href="https://github.com/Eugeny/russh">russh</a> and <a href="https://www.openh264.org">OpenH264</a>.</p>
+      <p>Windows is a trademark of Microsoft. Glide is an independent project and isn’t affiliated with Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

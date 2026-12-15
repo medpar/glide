@@ -23,6 +23,10 @@ impl Injector {
         self.rect = rect;
     }
 
+    pub fn rect(&self) -> RECT {
+        self.rect
+    }
+
     fn abs(&self, x: u16, y: u16) -> (i32, i32) {
         let (vx, vy, vw, vh) = unsafe {
             (

@@ -34,6 +34,26 @@ impl Encoder {
         Some(Encoder(st))
     }
 
+    /// For the Mac's microphone: speech, one channel on the wire (the
+    /// decoder still gives stereo), with in-band error correction so a lost
+    /// packet is rebuilt from the next one.
+    pub fn new_voice(bitrate: i32) -> Option<Encoder> {
+        let mut err = 0;
+        let st = unsafe { opus::opus_encoder_create(SAMPLE_RATE as i32, CHANNELS as i32, opus::OPUS_APPLICATION_VOIP, &mut err) };
+        if st.is_null() || err != opus::OPUS_OK {
+            return None;
+        }
+        unsafe {
+            opus::opus_encoder_ctl!(st, opus::OPUS_SET_BITRATE_REQUEST, bitrate);
+            opus::opus_encoder_ctl!(st, opus::OPUS_SET_COMPLEXITY_REQUEST, 8i32);
+            opus::opus_encoder_ctl!(st, opus::OPUS_SET_FORCE_CHANNELS_REQUEST, 1i32);
+            opus::opus_encoder_ctl!(st, opus::OPUS_SET_INBAND_FEC_REQUEST, 1i32);
+            opus::opus_encoder_ctl!(st, opus::OPUS_SET_PACKET_LOSS_PERC_REQUEST, 10i32);
+            opus::opus_encoder_ctl!(st, opus::OPUS_SET_SIGNAL_REQUEST, opus::OPUS_SIGNAL_VOICE);
+        }
+        Some(Encoder(st))
+    }
+
     /// Encode one packet: `FRAME` interleaved stereo samples.
     pub fn encode(&mut self, pcm: &[f32]) -> Option<Vec<u8>> {
         if pcm.len() != FRAME * CHANNELS {
@@ -86,6 +106,17 @@ impl Decoder {
         true
     }
 
+    fn run_fec(&mut self, packet: &[u8], out: &mut Vec<f32>) -> bool {
+        let n = unsafe {
+            opus::opus_decode_float(self.st, packet.as_ptr(), packet.len() as i32, self.pcm.as_mut_ptr(), FRAME as i32, 1)
+        };
+        if n <= 0 {
+            return false;
+        }
+        out.extend_from_slice(&self.pcm[..n as usize * CHANNELS]);
+        true
+    }
+
     /// Decode packet `seq` into interleaved stereo samples appended to `out`.
     /// Short gaps are concealed; late or repeated packets are dropped.
     pub fn decode(&mut self, seq: u32, packet: &[u8], out: &mut Vec<f32>) -> bool {
@@ -95,7 +126,12 @@ impl Decoder {
                 return false;
             }
             if (1..=3).contains(&gap) {
-                for _ in 0..gap {
+                // The packet before this one is gone: rebuild it from the
+                // error-correction data in this one when there is some.
+                for _ in 0..gap - 1 {
+                    self.run(None, out);
+                }
+                if !self.run_fec(packet, out) {
                     self.run(None, out);
                 }
             }
@@ -229,6 +265,23 @@ mod tests {
         // Late packet is ignored.
         let pkt = enc.encode(&tone.frame()).unwrap();
         assert!(!dec.decode(10, &pkt, &mut out));
+    }
+
+    #[test]
+    fn voice_recovers_a_lost_packet() {
+        let mut enc = Encoder::new_voice(32_000).unwrap();
+        let mut dec = Decoder::new().unwrap();
+        let mut tone = TestTone::new();
+        let mut out = Vec::new();
+        for seq in 0..100u32 {
+            let pkt = enc.encode(&tone.frame()).unwrap();
+            assert!(pkt.len() < 200, "voice packets stay small: {}", pkt.len());
+            if seq == 60 {
+                continue;
+            }
+            assert!(dec.decode(seq, &pkt, &mut out));
+        }
+        assert_eq!(out.len(), 100 * FRAME * CHANNELS);
     }
 
     #[test]

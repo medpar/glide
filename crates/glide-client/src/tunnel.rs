@@ -41,14 +41,14 @@ fn explain(e: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// Run `ssh`'s side of a tunnel to `service` on the PC in `cfg`, over
-/// `input` and `output` (stdin and stdout), until either side closes it.
-/// `on_open` runs once the PC has accepted the tunnel.
-pub async fn run<R, W>(cfg: ConnectConfig, service: &str, input: R, mut output: W, on_open: impl FnOnce(Opened)) -> Result<()>
-where
-    R: AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
+/// Connect to the PC in `cfg` and open a tunnel to `service`, which needs
+/// Glide `since` on the PC; `what` names it in messages ("SSH").
+pub async fn open(
+    cfg: &ConnectConfig,
+    service: &str,
+    since: &str,
+    what: &str,
+) -> Result<(glide_core::session::Session, mpsc::UnboundedReceiver<Incoming>, Opened)> {
     glide_core::install_crypto_provider();
     let identity = Identity::from_bytes(&unb64(&cfg.identity)?)?;
     let pinned = match &cfg.pinned_host_key {
@@ -73,10 +73,10 @@ where
     let connected = client_connect(params, no_passwords, |_| {}).await.map_err(explain)?;
     let session = connected.session;
     let mut incoming = connected.incoming;
-    if !version_at_least(&connected.host.version, TUNNELS_SINCE) {
-        session.close("SSH needs a newer Glide on the PC");
+    if !version_at_least(&connected.host.version, since) {
+        session.close(&format!("{what} needs a newer Glide on the PC"));
         bail!(
-            "The PC has Glide {}; SSH needs {TUNNELS_SINCE} or later. The PC updates itself within the hour once nobody is connected to it.",
+            "The PC has Glide {}; {what} needs {since} or later. The PC updates itself within the hour once nobody is connected to it.",
             connected.host.version
         );
     }
@@ -96,18 +96,31 @@ where
     match answer {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            session.close("SSH refused");
+            session.close(&format!("{what} refused"));
             return Err(e);
         }
         Err(_) => {
-            session.close("SSH timed out");
-            bail!("The PC didn't start SSH in time.");
+            session.close(&format!("{what} timed out"));
+            bail!("The PC didn't start {what} in time.");
         }
     }
-    on_open(Opened { host_key: b64(&connected.host_key) });
     if cfg.direct {
         session.start_direct();
     }
+    let opened = Opened { host_key: b64(&connected.host_key) };
+    Ok((session, incoming, opened))
+}
+
+/// Run `ssh`'s side of a tunnel to `service` on the PC in `cfg`, over
+/// `input` and `output` (stdin and stdout), until either side closes it.
+/// `on_open` runs once the PC has accepted the tunnel.
+pub async fn run<R, W>(cfg: ConnectConfig, service: &str, input: R, mut output: W, on_open: impl FnOnce(Opened)) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (session, mut incoming, opened) = open(&cfg, service, TUNNELS_SINCE, "SSH").await?;
+    on_open(opened);
 
     let sender = session.clone();
     let reader = tokio::spawn(async move {

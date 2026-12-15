@@ -2,4 +2,5 @@
 
 pub mod client;
 pub mod ffi;
+pub mod files;
 pub mod tunnel;

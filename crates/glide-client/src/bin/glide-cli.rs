@@ -5,6 +5,9 @@
 //!           [--min-frames N] [--expect-echo] [--audio | --expect-audio] [--save-frame FILE.bmp]
 //!           [--unlock SECRET]   (expects a locked PC and unlocks it with SECRET)
 //!           [--clip-image WxH]  (copies a picture instead of text; pictures from the PC are printed)
+//!           [--devices]         (offers a microphone and camera; sends a tone and a test picture)
+//!           [--extra-display WxH] (asks for a second monitor beside the first; decodes it, clicks on it)
+//! glide-cli ... --files [--send PATH] [--paste PATH] [--fetch-to DIR] [--share DIR [--seconds N]]
 //!
 //! glide-cli [--relay URL] [--password PW] [--state DIR] [--no-direct] --ssh-proxy ID
 //!           (ssh's ProxyCommand: the SSH connection on stdin and stdout)
@@ -58,6 +61,166 @@ struct Seen {
     audio_energy: f32,
     /// Desktop states in the order the PC reported them.
     desktops: Vec<DesktopState>,
+    /// --devices: what the PC reported, and what was sent.
+    mic_state: Option<DeviceState>,
+    camera_state: Option<DeviceState>,
+    camera_format: Option<CameraFormat>,
+    camera_key: bool,
+    mic_sent: u32,
+    camera_sent: u32,
+    /// --extra-display: frames of display 1 received and decoded.
+    extra_frames: u32,
+    extra_decoded: u32,
+    extra_errors: u32,
+    extra_sizes: Vec<(u16, u16)>,
+}
+
+/// --devices: sends a tone as the microphone and a moving test picture as
+/// the camera, each only while the PC reports an app using it.
+fn send_devices(handle: client::Handle, seen: Arc<Mutex<Seen>>, stop: Arc<std::sync::atomic::AtomicBool>) {
+    use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType};
+    use openh264::formats::YUVSlices;
+    let mut voice = glide_core::audio::Encoder::new_voice(40_000).expect("opus");
+    let mut tone = glide_core::audio::TestTone::new();
+    let mut seq = 0u32;
+    let mut cam: Option<(Encoder, usize, usize)> = None;
+    let mut frame = 0u32;
+    let mut next_pic = Instant::now();
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        let (mic_on, format, key) = {
+            let mut s = seen.lock().unwrap();
+            let key = std::mem::take(&mut s.camera_key);
+            (s.mic_state == Some(DeviceState::InUse), s.camera_format.filter(|_| s.camera_state == Some(DeviceState::InUse)), key)
+        };
+        if mic_on {
+            if let Some(data) = voice.encode(&tone.frame()) {
+                handle.send(Cmd::Mic { seq, data });
+                seq = seq.wrapping_add(1);
+                seen.lock().unwrap().mic_sent += 1;
+            }
+        }
+        if let Some(f) = format {
+            let (w, h) = (f.width as usize & !1, f.height as usize & !1);
+            if cam.as_ref().is_none_or(|c| (c.1, c.2) != (w, h)) {
+                let cfg = EncoderConfig::new().bitrate(BitRate::from_bps(1_500_000)).max_frame_rate(FrameRate::from_hz(30.0));
+                cam = Encoder::with_api_config(openh264::OpenH264API::from_source(), cfg).ok().map(|e| (e, w, h));
+            }
+            if Instant::now() >= next_pic {
+                next_pic += Duration::from_millis(33);
+                if let Some((enc, w, h)) = &mut cam {
+                    if key {
+                        enc.force_intra_frame();
+                    }
+                    let (w, h) = (*w, *h);
+                    let y: Vec<u8> = (0..w * h).map(|i| ((i % w + frame as usize * 4) % 220 + 16) as u8).collect();
+                    let (u, v) = (vec![100u8; w * h / 4], vec![150u8; w * h / 4]);
+                    if let Ok(bs) = enc.encode(&YUVSlices::new((&y, &u, &v), (w, h), (w, w / 2, w / 2))) {
+                        let keyframe = matches!(bs.frame_type(), FrameType::IDR | FrameType::I);
+                        let data = bs.to_vec();
+                        if !data.is_empty() {
+                            let header = VideoHeader {
+                                frame_id: frame,
+                                flags: if keyframe { video_flags::KEYFRAME } else { 0 },
+                                codec: Codec::H264,
+                                width: w as u16,
+                                height: h as u16,
+                                capture_us: now_us(),
+                                encode_us: 0,
+                            };
+                            handle.send(Cmd::Camera { header, data });
+                            frame += 1;
+                            seen.lock().unwrap().camera_sent += 1;
+                        }
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// --files: the files tunnel on its own. Sends `--send PATH` (dropped) and
+/// `--paste PATH`, fetches the PC's clipboard files into `--fetch-to DIR`,
+/// and shares `--share DIR`, then waits `--seconds` (for a WebDAV client).
+fn files_mode(args: &[String], cfg: ConnectConfig) -> Result<()> {
+    use glide_client::files::{Cmd as FCmd, Event as FEvent};
+    use glide_core::files::Purpose;
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let (tx, rx) = std::sync::mpsc::channel::<FEvent>();
+    let tx = Mutex::new(tx);
+    let handle = glide_client::files::spawn(rt.handle(), cfg, Arc::new(move |e| {
+        let _ = tx.lock().unwrap().send(e);
+    }));
+    let clip_token = std::cell::Cell::new(None::<u64>);
+    let wait = |what: &str, secs: u64, mut pred: Box<dyn FnMut(&FEvent) -> bool + '_>| -> Result<FEvent> {
+        let until = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(e) => {
+                    if !matches!(e, FEvent::Progress { .. }) {
+                        println!("files: {e:?}");
+                    }
+                    if let FEvent::Clipboard { token, entries } = &e {
+                        clip_token.set((!entries.is_empty()).then_some(*token));
+                    }
+                    if let FEvent::Closed { reason } = &e {
+                        bail!("RESULT: FAILED (files closed while waiting for {what}: {reason})");
+                    }
+                    if pred(&e) {
+                        return Ok(e);
+                    }
+                }
+                Err(_) => bail!("RESULT: FAILED (no {what})"),
+            }
+        }
+    };
+    wait("open", 30, Box::new(|e| matches!(e, FEvent::Open)))?;
+    let mut xfer = 1;
+    for (flag, purpose) in [("--send", Purpose::Drop), ("--paste", Purpose::Paste)] {
+        if let Some(p) = arg(args, flag) {
+            let t = Instant::now();
+            handle.send(FCmd::Send { xfer, paths: vec![p.into()], purpose });
+            let x = xfer;
+            wait("done", 120, Box::new(move |e| matches!(e, FEvent::Done { xfer, .. } | FEvent::Failed { xfer, .. } if *xfer == x)))
+                .and_then(|e| match e {
+                    FEvent::Done { place, .. } => {
+                        println!("{flag}: placed in {place} after {} ms", t.elapsed().as_millis());
+                        Ok(())
+                    }
+                    other => bail!("RESULT: FAILED ({flag}: {other:?})"),
+                })?;
+            xfer += 1;
+        }
+    }
+    if let Some(dest) = arg(args, "--fetch-to") {
+        if clip_token.get().is_none() {
+            wait("clipboard files", 10, Box::new(|e| matches!(e, FEvent::Clipboard { entries, .. } if !entries.is_empty())))?;
+        }
+        let token = clip_token.get().unwrap_or_default();
+        handle.send(FCmd::Fetch { xfer, token, dest: dest.into() });
+        let x = xfer;
+        match wait("fetched", 120, Box::new(move |e| matches!(e, FEvent::Fetched { xfer, .. } | FEvent::Failed { xfer, .. } if *xfer == x)))? {
+            FEvent::Fetched { paths, .. } => println!("fetched: {paths:?}"),
+            other => bail!("RESULT: FAILED (fetch: {other:?})"),
+        }
+    }
+    if let Some(dir) = arg(args, "--share") {
+        handle.send(FCmd::Share { label: "Mac".into(), folders: vec![("Shared".into(), dir.into(), false)] });
+        match wait("shared", 30, Box::new(|e| matches!(e, FEvent::Shared { .. })))? {
+            FEvent::Shared { drive: Some(d), .. } => println!("shared as {d}"),
+            other => bail!("RESULT: FAILED (share: {other:?})"),
+        }
+        let secs: u64 = arg(args, "--seconds").and_then(|s| s.parse().ok()).unwrap_or(5);
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            if let Ok(e) = rx.recv_timeout(Duration::from_millis(200)) {
+                println!("files: {e:?}");
+            }
+        }
+    }
+    println!("RESULT: OK");
+    Ok(())
 }
 
 /// `ssh -o ProxyCommand="glide-cli ... --ssh-proxy %h"`: stdout carries
@@ -161,10 +324,15 @@ fn main() -> Result<()> {
         max_fps: arg(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(60),
         ..Default::default()
     };
+    if args.iter().any(|a| a == "--files") {
+        return files_mode(&args, cfg);
+    }
+    let cfg_resolution = cfg.resolution;
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let seen = Arc::new(Mutex::new(Seen::default()));
     let decoder = Arc::new(Mutex::new(openh264::decoder::Decoder::new()?));
+    let extra_decoder = Mutex::new(openh264::decoder::Decoder::new()?);
     let save_frame = arg(&args, "--save-frame");
     let keep_frames = save_frame.is_some();
     let audio = Mutex::new(glide_core::audio::Decoder::new().context("opus decoder")?);
@@ -256,6 +424,27 @@ fn main() -> Result<()> {
                     s.audio_energy += pcm.iter().map(|v| v * v).sum::<f32>();
                 }
             }
+            Event::Devices { mic, camera, camera_format } => {
+                println!("devices: microphone {mic:?}, camera {camera:?} {camera_format:?}");
+                s.mic_state = Some(mic);
+                s.camera_state = Some(camera);
+                s.camera_format = camera_format;
+            }
+            Event::CameraKeyframe => s.camera_key = true,
+            Event::WakeInfo(adapters) => println!("wake: {adapters:?}"),
+            Event::DisplayVideo { display, header, data } => {
+                if display == 1 {
+                    s.extra_frames += 1;
+                    if !s.extra_sizes.contains(&(header.width, header.height)) {
+                        s.extra_sizes.push((header.width, header.height));
+                    }
+                    match extra_decoder.lock().unwrap().decode(&data) {
+                        Ok(Some(_)) => s.extra_decoded += 1,
+                        Ok(None) => {}
+                        Err(_) => s.extra_errors += 1,
+                    }
+                }
+            }
             Event::HostInfo(h) => {
                 if s.desktops.last() != Some(&h.desktop) {
                     println!("desktop: {:?}", h.desktop);
@@ -289,6 +478,33 @@ fn main() -> Result<()> {
         if pinned.is_none() {
             std::fs::write(&pin_path, &k)?;
         }
+    }
+
+    // A second monitor, to the right of the first, as "Use all monitors" asks for.
+    let extra_display = size_arg(&args, "--extra-display");
+    if let Some((w, h)) = extra_display {
+        let main_w = cfg_resolution.map(|r| r.0).unwrap_or(1280) as i32;
+        handle.send(Cmd::Msg(Msg::ConfigureExtraDisplays {
+            displays: vec![DisplaySpec { width: w, height: h, scale_percent: 100, x: main_w, y: 0, hz: 60 }],
+        }));
+        let h2 = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            for (i, &(x, y)) in [(16384u16, 16384u16), (49152, 49152)].iter().enumerate() {
+                h2.send(Cmd::InputOn { display: 1, event: InputEvent::MouseMove { x, y, seq: i as u16 + 1 }, lossy: true });
+                h2.send(Cmd::InputOn { display: 1, event: InputEvent::MouseButton { button: MouseButton::Left, down: true, x, y }, lossy: false });
+                h2.send(Cmd::InputOn { display: 1, event: InputEvent::MouseButton { button: MouseButton::Left, down: false, x, y }, lossy: false });
+            }
+        });
+    }
+
+    // The Mac's microphone and camera: a tone and a test picture, sent while the PC uses them.
+    let devices = args.iter().any(|a| a == "--devices");
+    let devices_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if devices {
+        handle.send(Cmd::Msg(Msg::OfferDevices { mic: true, camera: true }));
+        let (h2, s3, stop) = (handle.clone(), seen.clone(), devices_stop.clone());
+        std::thread::spawn(move || send_devices(h2, s3, stop));
     }
 
     if let Some(secret) = arg(&args, "--unlock") {
@@ -538,7 +754,23 @@ fn main() -> Result<()> {
         println!("saved last frame to {path}");
     }
     println!("audio: {} packets, {} ms, energy {:.1}", s.audio_packets, s.audio_frames / 48, s.audio_energy);
+    if devices {
+        devices_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        println!("devices: sent {} microphone packets, {} camera frames", s.mic_sent, s.camera_sent);
+    }
     let mut fail = Vec::new();
+    if devices && (s.mic_state != Some(DeviceState::InUse) || s.camera_state != Some(DeviceState::InUse) || s.mic_sent < 50 || s.camera_sent < 10) {
+        fail.push("microphone or camera not used");
+    }
+    if extra_display.is_some() {
+        println!(
+            "extra display: {} frames, {} decoded, {} errors, sizes {:?}",
+            s.extra_frames, s.extra_decoded, s.extra_errors, s.extra_sizes
+        );
+        if s.extra_decoded < 5 || s.extra_errors > 0 {
+            fail.push("extra display not shown");
+        }
+    }
     let min_frames: u32 = arg(&args, "--min-frames").and_then(|s| s.parse().ok()).unwrap_or(10);
     if s.frames < min_frames {
         fail.push("too few frames");

@@ -11,11 +11,14 @@ final class SessionOverlayModel: ObservableObject {
 
     @Published var phase: Phase = .connecting("Connecting…")
     @Published var hasPicture = false
+    /// The PC reported adapters it can be woken through.
+    @Published var canWake = false
 
     var onCancel: () -> Void = {}
     var onPassword: (String) -> Void = { _ in }
     var onRetry: () -> Void = {}
     var onTrustNewIdentity: () -> Void = {}
+    var onWake: () -> Void = {}
 }
 
 /// Shown over the remote screen while connecting, asking for the password,
@@ -98,6 +101,9 @@ struct SessionOverlay: View {
                     Button("Close", action: model.onCancel).keyboardShortcut(.cancelAction)
                     if error.code == "host_key_mismatch" {
                         Button("Connect Anyway", action: model.onTrustNewIdentity)
+                    } else if error.code == "offline" && model.canWake {
+                        Button("Reconnect", action: model.onRetry)
+                        Button("Wake and Connect", action: model.onWake).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     } else {
                         Button("Reconnect", action: model.onRetry).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     }

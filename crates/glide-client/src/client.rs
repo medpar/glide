@@ -84,6 +84,14 @@ pub enum Event {
     Path(PathKind),
     Stats(ClientStats),
     Disconnected { code: &'static str, message: Option<String> },
+    /// The PC's use of the Mac's microphone and camera (1.3.0).
+    Devices { mic: DeviceState, camera: DeviceState, camera_format: Option<CameraFormat> },
+    /// The PC needs a camera keyframe.
+    CameraKeyframe,
+    /// Network adapters that can wake the PC.
+    WakeInfo(Vec<WakeAdapter>),
+    /// A frame of extra display `display` (1, 2…), in order.
+    DisplayVideo { display: u8, header: VideoHeader, data: Bytes },
 }
 
 pub enum Cmd {
@@ -92,6 +100,12 @@ pub enum Cmd {
     /// Unreliable, latest-wins (pointer motion).
     InputLossy(InputEvent),
     Msg(Msg),
+    /// One Opus packet of the Mac's microphone.
+    Mic { seq: u32, data: Vec<u8> },
+    /// One H.264 frame (Annex B) of the Mac's camera.
+    Camera { header: VideoHeader, data: Vec<u8> },
+    /// Input on extra display `display` (1, 2…); `lossy` for pointer motion.
+    InputOn { display: u8, event: InputEvent, lossy: bool },
     Disconnect,
 }
 
@@ -187,6 +201,8 @@ async fn run(cfg: ConnectConfig, mut cmds: mpsc::UnboundedReceiver<Cmd>, ev: Arc
     let session = connected.session;
     let mut incoming = connected.incoming;
     let host_supports_configure = version_at_least(&connected.host.version, CONFIGURE_SINCE);
+    let host_devices = version_at_least(&connected.host.version, DEVICES_SINCE);
+    let host_displays = version_at_least(&connected.host.version, DISPLAYS_SINCE);
     ev(Event::Connected { host: connected.host, host_key: b64(&connected.host_key), paired_now: connected.paired_now });
     info!("connected; starting stream");
 
@@ -219,7 +235,7 @@ async fn run(cfg: ConnectConfig, mut cmds: mpsc::UnboundedReceiver<Cmd>, ev: Arc
     if cfg.direct {
         session.start_direct();
     }
-    stream(session, &mut incoming, &mut cmds, ev, host_supports_configure).await
+    stream(session, &mut incoming, &mut cmds, ev, host_supports_configure, host_devices, host_displays).await
 }
 
 struct Clock {
@@ -252,6 +268,8 @@ async fn stream(
     cmds: &mut mpsc::UnboundedReceiver<Cmd>,
     ev: Arc<dyn Fn(Event) + Send + Sync>,
     host_supports_configure: bool,
+    host_devices: bool,
+    host_displays: bool,
 ) -> Result<()> {
     let mut ping = tokio::time::interval(Duration::from_millis(500));
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -266,6 +284,8 @@ async fn stream(
     let mut lat_n = 0i64;
     let mut host_stats: Option<HostStats> = None;
     let mut window_start = tokio::time::Instant::now();
+    // Extra displays: frame order and when each last asked for a keyframe.
+    let mut extra: std::collections::HashMap<u8, (FrameOrder, tokio::time::Instant)> = Default::default();
     loop {
         let rtt_ms = session.direct_rtt_ms().unwrap_or_else(|| clock.rtt_ms());
         let gap_wait = Duration::from_millis((rtt_ms * 3.0 + 40.0).clamp(60.0, 500.0) as u64);
@@ -300,14 +320,38 @@ async fn stream(
                     Msg::Clipboard { items } => ev(Event::Clipboard(items)),
                     Msg::HostInfo(h) => ev(Event::HostInfo(h)),
                     Msg::Stats(s) => host_stats = Some(s),
+                    Msg::Devices { mic, camera, camera_format } => ev(Event::Devices { mic, camera, camera_format }),
+                    Msg::CameraKeyframe => ev(Event::CameraKeyframe),
+                    Msg::WakeInfo { adapters } => ev(Event::WakeInfo(adapters)),
                     _ => {}
                 },
                 Some(Incoming::Audio(h, data)) => ev(Event::Audio { seq: h.seq, data }),
+                Some(Incoming::DisplayVideo(display, h, data)) => {
+                    session.send_dgram(&Msg::DisplayFrameAck { display, id: h.frame_id });
+                    let now = tokio::time::Instant::now();
+                    let (o, asked) = extra.entry(display).or_insert_with(|| (FrameOrder::default(), now - Duration::from_secs(5)));
+                    for (header, data) in o.push(h, data, now) {
+                        ev(Event::DisplayVideo { display, header, data });
+                    }
+                    if o.deadline(gap_wait).is_some_and(|t| t <= now) {
+                        o.give_up();
+                    }
+                    if o.need_key && asked.elapsed() > Duration::from_millis(300) {
+                        *asked = now;
+                        session.send(&Msg::DisplayKeyframe { display });
+                    }
+                }
+                Some(Incoming::Mic(..)) | Some(Incoming::Camera(..)) => {}
                 Some(Incoming::Path(p)) => {
                     path = p;
                     // Frames in flight on the old path may be dropped or arrive out of order:
                     // wait for a clean keyframe on the new path so the switch is glitch-free.
                     order.resync();
+                    for (&display, (o, asked)) in extra.iter_mut() {
+                        o.resync();
+                        *asked = tokio::time::Instant::now();
+                        session.send(&Msg::DisplayKeyframe { display });
+                    }
                     if last_key_req.elapsed() > Duration::from_millis(100) {
                         last_key_req = tokio::time::Instant::now();
                         session.send(&Msg::RequestKeyframe);
@@ -320,8 +364,24 @@ async fn stream(
             c = cmds.recv() => match c {
                 Some(Cmd::Input(e)) => session.send(&Msg::Input(e)),
                 Some(Cmd::InputLossy(e)) => session.send_dgram(&Msg::Input(e)),
+                Some(Cmd::InputOn { display, event, lossy }) => {
+                    if host_displays {
+                        let m = Msg::InputOn { display, event };
+                        if lossy { session.send_dgram(&m) } else { session.send(&m) }
+                    }
+                }
                 Some(Cmd::Msg(m)) => {
                     match &m {
+                        // Older PCs can't decode it (it would hold up later messages).
+                        Msg::OfferDevices { .. } if !host_devices => continue,
+                        Msg::ConfigureExtraDisplays { .. } | Msg::DisplayKeyframe { .. } if !host_displays => continue,
+                        Msg::ConfigureExtraDisplays { displays } if displays.is_empty() => extra.clear(),
+                        Msg::DisplayKeyframe { display } => {
+                            if let Some((o, asked)) = extra.get_mut(display) {
+                                o.need_key = true;
+                                *asked = tokio::time::Instant::now();
+                            }
+                        }
                         Msg::RequestKeyframe => {
                             order.need_key = true;
                             last_key_req = tokio::time::Instant::now();
@@ -342,6 +402,17 @@ async fn stream(
                         _ => {}
                     }
                     session.send(&m)
+                }
+                Some(Cmd::Mic { seq, data }) => {
+                    if host_devices {
+                        session.send_mic(&AudioHeader { seq }, &data);
+                    }
+                }
+                Some(Cmd::Camera { header, data }) => {
+                    if host_devices && !session.send_camera(&header, &data) {
+                        // The queue is full: the next frame must be a keyframe.
+                        ev(Event::CameraKeyframe);
+                    }
                 }
                 Some(Cmd::Password(_)) => {}
                 Some(Cmd::Disconnect) | None => {
@@ -379,6 +450,15 @@ async fn stream(
                 lat_sum = 0;
                 lat_n = 0;
                 window_start = tokio::time::Instant::now();
+                for (&display, (o, asked)) in extra.iter_mut() {
+                    if o.deadline(gap_wait).is_some_and(|t| t <= window_start) {
+                        o.give_up();
+                    }
+                    if o.need_key && asked.elapsed() > Duration::from_millis(300) {
+                        *asked = window_start;
+                        session.send(&Msg::DisplayKeyframe { display });
+                    }
+                }
                 if session.is_closed() {
                     warn!("session closed");
                 }

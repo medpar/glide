@@ -31,12 +31,23 @@ connections: no open ports, no VPN, no RDP.
 - **Fast.** Hardware H.264 or HEVC on the PC (Intel, AMD, NVIDIA, with OpenH264 as the
   fallback), frames paced by acknowledgements, mouse moves sent as datagrams. Input-to-picture
   latency is measured on real Windows machines in CI.
-- **Mac keyboard, Windows shortcuts.** ⌘C becomes Ctrl+C, ⌘ arrow keys snap windows, the
-  PC's own keyboard layout applies, and ⌃⌥⌦ sends Ctrl+Alt+Del.
-- **Clipboard and sound.** Text, rich text and pictures both ways, screenshots included; the
-  PC's sound in Opus.
-- **Locked PC, closed lid.** The lock screen and UAC prompts work, Glide can type your saved
-  Windows PIN, and the PC stays reachable with its lid closed.
+- **Every monitor.** With **Use all monitors**, the PC gets one virtual monitor per Mac
+  screen, each full screen in its own Space and laid out as your screens are.
+- **Mac keyboard and trackpad.** ⌘C becomes Ctrl+C, ⌘ arrow keys snap windows, the PC's own
+  keyboard layout applies, and ⌃⌥⌦ sends Ctrl+Alt+Del. Scrolling is smooth to the pixel,
+  pinching zooms (Ctrl+wheel), and a three-finger swipe opens Task View or moves between
+  desktops.
+- **Your camera and microphone in calls.** Teams, Zoom and other apps on the PC see the Mac's
+  camera ("Glide Camera") and microphone, AirPods included. They turn on only while an app on
+  the PC uses them.
+- **Files, clipboard and sound.** Files dropped from Finder land in the Explorer folder under
+  the pointer (or on the Desktop, or in Downloads), and copied files paste either way, at any
+  size. Text, rich text and pictures go both ways, screenshots included; the PC's sound in Opus.
+- **Mac folders on the PC.** Folders you choose appear on the PC as a drive, so Word and Excel
+  open and save your Mac's files in place.
+- **Locked, asleep or lid closed.** The lock screen and UAC prompts work, Glide can type your
+  saved Windows PIN, the PC stays reachable with its lid closed, and **Wake** sends a Wake on
+  LAN packet when the Mac is on the PC's network.
 - **SSH built in.** `ssh my-pc` opens PowerShell on the PC through the same connection, with
   `scp`, `sftp` and port forwarding to the PC's localhost. Command-line tools that work over
   SSH work too.
@@ -73,6 +84,11 @@ Mac's, and a key press the other way.
 4. For SSH, run `ssh <name>` in Terminal, where `<name>` is the PC's name in Glide (**Copy SSH
    Command** in the PC's menu gives it). Someone must be signed in to Windows; a locked PC is
    fine.
+
+For the Mac's microphone, install a virtual audio cable on the PC first:
+[VB-CABLE](https://vb-audio.com/Cable/) (free) or Virtual Audio Cable. Glide makes it the
+PC's default microphone while you're connected. The camera needs nothing more; it needs
+Windows 11. Mac folders use Windows' WebClient service, which Glide turns on.
 
 Glide needs a Mac with Apple silicon and macOS 14 or later, and a Windows 11 PC.
 

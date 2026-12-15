@@ -47,6 +47,7 @@ struct PCEditor: View {
                 general.tabItem { Text("General") }.tag(0)
                 display.tabItem { Text("Display") }.tag(1)
                 devices.tabItem { Text("Devices & Audio") }.tag(2)
+                foldersTab.tabItem { Text("Folders") }.tag(3)
             }
             .padding([.horizontal, .top], 20)
 
@@ -82,6 +83,7 @@ struct PCEditor: View {
     private var display: some View {
         Form {
             Toggle("Start session in full screen", isOn: $pc.startFullScreen)
+            Toggle("Use all monitors", isOn: $pc.useAllMonitors)
             Toggle("Update the session resolution on resize", isOn: Binding(
                 get: { pc.resolution == .matchMac },
                 set: { pc.resolution = $0 ? .matchMac : .keep }))
@@ -102,10 +104,64 @@ struct PCEditor: View {
             Picker("Play sound:", selection: $pc.sound) {
                 ForEach(SoundMode.allCases) { Text($0.title).tag($0) }
             }
+            LabeledContent("Redirect:") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Cameras", isOn: $pc.redirectCameras)
+                    Toggle("Microphone", isOn: $pc.redirectMicrophone)
+                }
+            }
+            hint("Apps on the PC, like Teams, get “Glide Camera” and the microphone of a virtual audio cable. They turn this Mac's camera and microphone on only while they use them.")
         }
         .formStyle(.columns)
         .padding(20)
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    @State private var folderSelection: SharedFolder.ID?
+
+    private var foldersTab: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Redirect folders", isOn: $pc.redirectFolders)
+            Text("Choose the folders that you want to access in the remote session.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+            Table($pc.folders, selection: $folderSelection) {
+                TableColumn("Name") { $f in TextField("Name", text: $f.name).labelsHidden() }
+                TableColumn("Path") { $f in Text(f.path).truncationMode(.middle).foregroundStyle(.secondary).help(f.path) }
+                TableColumn("Read-only") { $f in Toggle("Read-only", isOn: $f.readOnly).labelsHidden() }
+                    .width(70)
+            }
+            .disabled(!pc.redirectFolders)
+            .accessibilityLabel("Redirected folders")
+            .frame(height: 130)
+            HStack(spacing: 0) {
+                Button(action: addFolder) { Image(systemName: "plus").frame(width: 22, height: 18) }
+                    .accessibilityLabel("Add redirected folder")
+                    .help("Adds a folder to redirect")
+                Button {
+                    pc.folders.removeAll { $0.id == folderSelection }
+                    folderSelection = nil
+                } label: { Image(systemName: "minus").frame(width: 22, height: 18) }
+                    .disabled(folderSelection == nil)
+                    .accessibilityLabel("Remove redirected folder")
+                    .help("Removes a redirected folder")
+            }
+            .buttonStyle(.bordered)
+            .disabled(!pc.redirectFolders)
+        }
+        .padding(20)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func addFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls where !pc.folders.contains(where: { $0.path == url.path }) {
+            pc.folders.append(SharedFolder(name: url.lastPathComponent, path: url.path))
+        }
     }
 
     private func hint(_ text: String, error: Bool = false) -> some View {
