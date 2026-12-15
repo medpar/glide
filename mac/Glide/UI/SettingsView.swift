@@ -77,7 +77,11 @@ private struct NoInitialFocus: NSViewRepresentable {
 
 struct KeyboardSettings: View {
     @State private var mode = Prefs.keyboardMode
-    @State private var accessibility = ShortcutTap.allowed
+    @State private var accessibility: Bool
+
+    init(accessibility: Bool = ShortcutTap.allowed) {
+        _accessibility = State(initialValue: accessibility)
+    }
 
     var body: some View {
         Form {
