@@ -157,6 +157,31 @@ pub fn host_info() -> HostInfo {
     }
 }
 
+/// Windows' build number (22000 and later is Windows 11).
+pub fn os_build() -> u32 {
+    use windows::Win32::System::Registry::*;
+    use windows::core::w;
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return 0;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    String::from_utf16_lossy(&buf[..len]).trim().parse().unwrap_or(0)
+}
+
 pub fn os_name() -> String {
     use windows::Win32::System::Registry::*;
     use windows::core::w;
@@ -241,6 +266,12 @@ fn spawn_input(rect: windows::Win32::Foundation::RECT) -> Sender<InputCmd> {
                 }
                 match cmd {
                     InputCmd::Event(e) => inj.handle(e),
+                    InputCmd::On(r, e) => {
+                        let main = inj.rect();
+                        inj.set_rect(r);
+                        inj.handle(e);
+                        inj.set_rect(main);
+                    }
                     InputCmd::Rect(r) => inj.set_rect(r),
                     InputCmd::Unlock(secret) => {
                         desktop::attach_input_desktop();
@@ -279,6 +310,8 @@ fn spawn_input(rect: windows::Win32::Foundation::RECT) -> Sender<InputCmd> {
 
 enum InputCmd {
     Event(InputEvent),
+    /// An event on another screen of the PC, in that screen's coordinates.
+    On(windows::Win32::Foundation::RECT, InputEvent),
     Rect(windows::Win32::Foundation::RECT),
     Unlock(String),
     Stop,
@@ -319,11 +352,16 @@ fn fit_to(w: u32, h: u32, display_id: u32, hz: u32, scale_percent: u32) -> Fit {
     // Changing displays needs the desktop in front (the lock screen's too).
     desktop::attach_input_desktop();
     if super::vdisplay::installed() {
-        match super::vdisplay::show(w, h, hz, scale_percent) {
-            Ok(_) => return Fit::Virtual,
+        let extras = EXTRAS.lock().unwrap().clone();
+        match super::vdisplay::show_with(w, h, hz, scale_percent, &extras) {
+            Ok((_, names)) => {
+                *EXTRA_NAMES.lock().unwrap() = names;
+                return Fit::Virtual;
+            }
             Err(e) => warn!("virtual display: {e:#}"),
         }
     }
+    EXTRA_NAMES.lock().unwrap().clear();
     if let Some(d) = super::capture::outputs().ok().and_then(|l| l.into_iter().nth(display_id as usize)) {
         let name = String::from_utf16_lossy(&d.desc.DeviceName).trim_end_matches('\0').to_string();
         display::set_resolution(&name, w, h);
@@ -424,6 +462,7 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
     // Sub-frame wait when dirty arrived slightly ahead of the pacing floor
     // (avoids 100% CPU busy-spinning while still waking immediately on commands).
     let mut pace_wait: Option<Duration> = None;
+    let mut extra_streams: Vec<ExtraStream> = Vec::new();
 
     loop {
         // ---- commands ----
@@ -487,6 +526,52 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                         if let Some(p) = &mut pipe {
                             p.set_bitrate(k);
                         }
+                        for x in &extra_streams {
+                            let _ = x.tx.send(ExtraCmd::Bitrate(k));
+                        }
+                    }
+                }
+                AgentCmd::ExtraDisplays(specs) => {
+                    let extras: Vec<super::vdisplay::Extra> = specs
+                        .iter()
+                        .take(3)
+                        .map(|d| {
+                            let (w, h) = fit_size(d.width, d.height);
+                            super::vdisplay::Extra { w, h, hz: if d.hz > 60 { 120 } else { 60 }, scale_percent: d.scale_percent.clamp(100, 300), x: d.x, y: d.y }
+                        })
+                        .collect();
+                    let changed = *EXTRAS.lock().unwrap() != extras;
+                    info!("extra displays: {}", extras.iter().map(|e| format!("{}x{} at {},{}", e.w, e.h, e.x, e.y)).collect::<Vec<_>>().join(", "));
+                    *EXTRAS.lock().unwrap() = extras;
+                    match fitted {
+                        Some((w, h)) if virtual_on && changed => {
+                            extra_streams.clear();
+                            if fit_to(w, h, 0, fitted_hz, desired_scale) != Fit::Virtual {
+                                virtual_on = false;
+                                fitted = None;
+                            }
+                            cap = None;
+                            pipe = None;
+                            want_key = true;
+                        }
+                        Some(_) if virtual_on => {}
+                        _ => info!("extra displays wait for the virtual display"),
+                    }
+                }
+                AgentCmd::InputOn { display, event } => {
+                    let r = extra_streams.iter().find(|x| x.display == display).and_then(|x| *x.rect.lock().unwrap());
+                    if let (Some(r), Some(tx)) = (r, &input) {
+                        let _ = tx.send(InputCmd::On(r, event));
+                    }
+                }
+                AgentCmd::DisplayAck { display, id } => {
+                    if let Some(x) = extra_streams.iter().find(|x| x.display == display) {
+                        let _ = x.tx.send(ExtraCmd::Ack(id));
+                    }
+                }
+                AgentCmd::DisplayKeyframe(display) => {
+                    if let Some(x) = extra_streams.iter().find(|x| x.display == display) {
+                        let _ = x.tx.send(ExtraCmd::Key);
                     }
                 }
                 AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range } => {
@@ -647,6 +732,9 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                 },
                 AgentCmd::SecureAttention => desktop::send_sas(),
                 AgentCmd::Shutdown => stop = true,
+                cmd @ (AgentCmd::OfferDevices { .. } | AgentCmd::Mic { .. } | AgentCmd::Camera { .. }) => {
+                    super::devices::handle(&mut Some(cmd), &emit);
+                }
             }
         }
         clip_mode.store(if clipboard_mode.to_local() { 0 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
@@ -741,6 +829,7 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
                     let mut cur_info = host_info();
                     cur_info.active_display = display_id;
                     emit(AgentEvent::HostInfo(cur_info));
+                    sync_extras(&mut extra_streams, virtual_on, &p.codecs, fps, pacer.target_kbps, &emit);
                     cap = Some(c);
                     want_key = true;
                     dirty = true;
@@ -810,7 +899,10 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
             }
         }
         // ---- cursor ----
-        if c.pointer.shape_changed || last_cursor.map(|l| l.1) != Some(c.pointer.visible) {
+        // On another of the PC's screens, that screen's stream sends the pointer.
+        if !extra_streams.is_empty() && !c.pointer.visible && !pointer_within(c.rect) {
+            last_cursor = None;
+        } else if c.pointer.shape_changed || last_cursor.map(|l| l.1) != Some(c.pointer.visible) {
             c.pointer.shape_changed = false;
             if let Some(shape) = &c.pointer.shape {
                 let id = cursor::shape_id(shape);
@@ -961,4 +1053,229 @@ fn spawn_display_watch(stop: Arc<AtomicBool>, display_id: Arc<AtomicU32>, emit: 
             }
         }
     });
+}
+
+// ---------------------------------------------------------------- extra displays
+
+/// What the session asked for: more virtual monitors beside the main one.
+static EXTRAS: std::sync::Mutex<Vec<super::vdisplay::Extra>> = std::sync::Mutex::new(Vec::new());
+/// GDI names of the extra virtual monitors the last fit turned on.
+static EXTRA_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+enum ExtraCmd {
+    Key,
+    Ack(u32),
+    Bitrate(u32),
+}
+
+/// One extra Mac screen: its own capture and encoder on its own thread.
+struct ExtraStream {
+    display: u8,
+    name: String,
+    tx: Sender<ExtraCmd>,
+    stop: Arc<AtomicBool>,
+    rect: Arc<std::sync::Mutex<Option<windows::Win32::Foundation::RECT>>>,
+}
+
+impl Drop for ExtraStream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn output_index(name: &str) -> Option<u32> {
+    super::capture::outputs()
+        .ok()?
+        .iter()
+        .position(|o| String::from_utf16_lossy(&o.desc.DeviceName).trim_end_matches('\0') == name)
+        .map(|i| i as u32)
+}
+
+fn spawn_extra(display: u8, name: String, codecs: Vec<Codec>, fps: u32, kbps: u32, emit: Emit) -> ExtraStream {
+    let (tx, rx) = channel::<ExtraCmd>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let rect = Arc::new(std::sync::Mutex::new(None));
+    let (stop2, rect2, name2) = (stop.clone(), rect.clone(), name.clone());
+    std::thread::Builder::new()
+        .name(format!("display {display}"))
+        .spawn(move || run_extra(display, &name2, &codecs, fps, kbps, rx, &stop2, &rect2, &emit))
+        .ok();
+    ExtraStream { display, name, tx, stop, rect }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_extra(
+    display: u8,
+    name: &str,
+    codecs: &[Codec],
+    fps: u32,
+    mut kbps: u32,
+    rx: Receiver<ExtraCmd>,
+    stop: &AtomicBool,
+    rect: &std::sync::Mutex<Option<windows::Win32::Foundation::RECT>>,
+    emit: &Emit,
+) {
+    let screen = display;
+    let fps = fps.clamp(10, 60);
+    let min_gap = Duration::from_micros(850_000 / fps as u64);
+    let mut cap: Option<Capturer> = None;
+    let mut pipe: Option<Pipeline> = None;
+    let (mut frame_id, mut acked) = (0u32, 0u32);
+    let (mut want_key, mut dirty, mut refines) = (true, false, 0u32);
+    let mut last_change = Instant::now();
+    let mut last_encode = Instant::now() - Duration::from_secs(1);
+    let mut sent_shapes: HashSet<u64> = HashSet::new();
+    let mut failures = 0u32;
+    info!("display {}: streaming {name}", screen);
+    while !stop.load(Ordering::Relaxed) {
+        while let Ok(c) = rx.try_recv() {
+            match c {
+                ExtraCmd::Key => want_key = true,
+                ExtraCmd::Ack(id) => acked = id,
+                ExtraCmd::Bitrate(k) => {
+                    kbps = k;
+                    if let Some(p) = &mut pipe {
+                        p.set_bitrate(k);
+                    }
+                }
+            }
+        }
+        if cap.is_none() {
+            desktop::attach_input_desktop();
+            let made = output_index(name)
+                .ok_or_else(|| anyhow::anyhow!("{name} is not on"))
+                .and_then(Capturer::new)
+                .and_then(|c| build_pipeline(&c, codecs, fps, kbps, false, false, false).map(|p| (c, p)));
+            match made {
+                Ok((c, p)) if c.device_name == name => {
+                    info!("display {}: capturing {name} at {}x{}, {}", screen, c.width, c.height, p.describe());
+                    *rect.lock().unwrap() = Some(c.rect);
+                    cap = Some(c);
+                    pipe = Some(p);
+                    want_key = true;
+                    failures = 0;
+                }
+                Ok(_) => std::thread::sleep(Duration::from_millis(250)),
+                Err(e) => {
+                    failures += 1;
+                    if failures == 1 || failures % 40 == 0 {
+                        warn!("display {}: {e:#}", screen);
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            continue;
+        }
+        let c = cap.as_mut().unwrap();
+        let in_flight = frame_id.wrapping_sub(acked.wrapping_add(1));
+        let refine_due = !dirty && refine_after(refines).is_some_and(|d| last_change.elapsed() > d);
+        let pending = dirty || want_key || refine_due;
+        match c.grab(if pending { 0 } else { 16 }) {
+            Ok(Grab::Frame) => {
+                dirty = true;
+                last_change = Instant::now();
+                refines = 0;
+            }
+            Ok(Grab::Idle) => {}
+            Ok(Grab::Lost) | Err(_) => {
+                cap = None;
+                pipe = None;
+                continue;
+            }
+        }
+        if c.pointer.shape_changed {
+            c.pointer.shape_changed = false;
+            if let (true, Some(shape)) = (c.pointer.visible, &c.pointer.shape) {
+                let id = cursor::shape_id(shape);
+                let first = sent_shapes.insert(id);
+                emit(AgentEvent::Cursor { id, visible: true, shape: first.then(|| shape.clone()) });
+            }
+        }
+        let refine_due = !dirty && refine_after(refines).is_some_and(|d| last_change.elapsed() > d);
+        if !(dirty || want_key || refine_due) {
+            continue;
+        }
+        // Up to 4 frames unacknowledged, so a slow link never queues seconds of video.
+        if (in_flight as i32) >= 4 && !want_key {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        let since = last_encode.elapsed();
+        if since < min_gap && !want_key {
+            std::thread::sleep((min_gap - since).min(Duration::from_millis(4)));
+            continue;
+        }
+        let refine = refine_due && !dirty;
+        let pl = pipe.as_mut().unwrap();
+        if refine {
+            refines += 1;
+            pl.set_bitrate(kbps.saturating_mul(3));
+        }
+        let capture_us = now_us();
+        let t0 = Instant::now();
+        let result = encode(pl, c, want_key);
+        if refine {
+            pl.set_bitrate(kbps);
+        }
+        match result {
+            Ok(Some((data, is_key))) => {
+                want_key = false;
+                dirty = false;
+                last_encode = Instant::now();
+                let mut flags = if is_key { video_flags::KEYFRAME } else { 0 };
+                if refine {
+                    flags |= video_flags::REFINE;
+                }
+                if pl.full_range() {
+                    flags |= video_flags::FULL_RANGE;
+                }
+                if pl.ten_bit() {
+                    flags |= video_flags::TEN_BIT;
+                }
+                let header = VideoHeader {
+                    frame_id,
+                    flags,
+                    codec: pl.codec(),
+                    width: (c.width & !1) as u16,
+                    height: (c.height & !1) as u16,
+                    capture_us,
+                    encode_us: t0.elapsed().as_micros() as u32,
+                };
+                frame_id = frame_id.wrapping_add(1);
+                let mut buf = Vec::with_capacity(VideoHeader::LEN);
+                header.write(&mut buf);
+                let mut h = [0u8; VideoHeader::LEN];
+                h.copy_from_slice(&buf);
+                emit(AgentEvent::DisplayVideo { display, header: h, data });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!("display {}: encode failed: {e:#}", screen);
+                cap = None;
+                pipe = None;
+            }
+        }
+    }
+    info!("display {}: stopped", screen);
+}
+
+fn pointer_within(r: windows::Win32::Foundation::RECT) -> bool {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_err() {
+        return true;
+    }
+    p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+}
+
+/// Starts, keeps or stops the extra streams to match the monitors that are on.
+fn sync_extras(streams: &mut Vec<ExtraStream>, on: bool, codecs: &[Codec], fps: u32, kbps: u32, emit: &Emit) {
+    let names: Vec<String> = if on { EXTRA_NAMES.lock().unwrap().clone() } else { Vec::new() };
+    let same = streams.len() == names.len() && streams.iter().zip(&names).all(|(s, n)| &s.name == n);
+    if same {
+        return;
+    }
+    streams.clear();
+    for (i, n) in names.into_iter().enumerate() {
+        streams.push(spawn_extra(i as u8 + 1, n, codecs.to_vec(), fps, kbps, emit.clone()));
+    }
 }

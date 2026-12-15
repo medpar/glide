@@ -36,6 +36,19 @@ pub enum AgentCmd {
         ten_bit: bool,
     },
     Shutdown,
+    /// Which of the Mac's devices the PC may use (1.3.0).
+    OfferDevices { mic: bool, camera: bool },
+    /// The Mac's microphone: one Opus packet.
+    Mic { seq: u32, data: Vec<u8> },
+    /// The Mac's camera: one H.264 frame.
+    Camera { key: bool, data: Vec<u8> },
+    /// More virtual monitors beside the main one, one per extra Mac screen.
+    ExtraDisplays(Vec<DisplaySpec>),
+    /// Input on extra display `display` (1, 2…).
+    InputOn { display: u8, event: InputEvent },
+    /// The Mac has every frame of extra display `display` up to `id`.
+    DisplayAck { display: u8, id: u32 },
+    DisplayKeyframe(u8),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -48,6 +61,12 @@ pub enum AgentEvent {
     Stats(HostStats),
     /// The engine stopped by itself (session switch, crash). The session side may reopen it.
     Exited(String),
+    /// The PC's virtual microphone and camera changed (1.3.0).
+    Devices { mic: DeviceState, camera: DeviceState, camera_format: Option<CameraFormat> },
+    /// The camera needs a keyframe from the Mac.
+    CameraKeyframe,
+    /// A frame of extra display `display` (1, 2…).
+    DisplayVideo { display: u8, header: [u8; VideoHeader::LEN], data: Vec<u8> },
 }
 
 impl AgentEvent {
@@ -83,7 +102,11 @@ pub trait Backend: Send + Sync + 'static {
     fn session_ended(&self) {}
     /// Start the SSH server for a tunnel, as the user signed in on the PC.
     fn spawn_ssh(&self) -> anyhow::Result<crate::ssh::tunnel::Helper> {
-        crate::ssh::tunnel::spawn_here()
+        crate::ssh::tunnel::spawn_here("--ssh-session")
+    }
+    /// Start the files helper for a tunnel, as the user signed in on the PC.
+    fn spawn_files(&self) -> anyhow::Result<crate::ssh::tunnel::Helper> {
+        crate::ssh::tunnel::spawn_here("--files-session")
     }
 }
 

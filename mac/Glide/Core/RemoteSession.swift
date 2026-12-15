@@ -20,8 +20,13 @@ protocol RemoteSessionDelegate: AnyObject {
     func sessionStats(_ stats: ClientStats)
     func sessionPath(_ path: PathKind)
     func sessionEnded(_ error: SessionError)
+    func sessionDevices(_ event: DevicesEvent)
+    func sessionCameraKeyframe()
+    func sessionWakeInfo(_ adapters: [WakeAdapter])
 
     func sessionVideo(_ info: GlideVideoInfo, _ data: UnsafeBufferPointer<UInt8>)
+    /// A frame of extra display `display` (1, 2…), on the network thread.
+    func sessionDisplayVideo(_ display: UInt32, _ info: GlideVideoInfo, _ data: UnsafeBufferPointer<UInt8>)
     func sessionCursor(id: UInt64, visible: Bool, image: CursorImage?)
 }
 
@@ -56,6 +61,11 @@ final class RemoteSession {
             let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
             box.owner?.delegate?.sessionVideo(info.pointee, UnsafeBufferPointer(start: data, count: len))
         }
+        cbs.on_display_video = { ctx, display, info, data, len in
+            guard let ctx, let info, let data else { return }
+            let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
+            box.owner?.delegate?.sessionDisplayVideo(display, info.pointee, UnsafeBufferPointer(start: data, count: len))
+        }
         cbs.on_cursor = { ctx, id, visible, rgba, w, h, hx, hy in
             guard let ctx else { return }
             let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
@@ -86,12 +96,78 @@ final class RemoteSession {
 
     var audioStats: GlideAudioStats { handle.map { glide_audio_stats($0) } ?? GlideAudioStats() }
 
+    private var mic: MicCapture?
+    private var camera: CameraCapture?
+    private let deviceLock = NSLock()
+
+    /// Lets the PC use this Mac's microphone and camera. Main thread only.
+    func offerDevices(mic: Bool, camera: Bool) {
+        command(["offer_devices": ["mic": mic, "camera": camera]])
+    }
+
+    /// Turns the microphone on while an app on the PC records. Main thread only.
+    func setMicrophone(_ on: Bool, onDenied: @escaping () -> Void) {
+        if on {
+            if mic == nil {
+                let m = MicCapture { [weak self] samples, frames in
+                    guard let self else { return }
+                    self.deviceLock.lock()
+                    defer { self.deviceLock.unlock() }
+                    guard let h = self.handle else { return }
+                    glide_mic_push(h, samples, UInt32(frames), 1)
+                }
+                m.onDenied = onDenied
+                mic = m
+            }
+            mic?.start()
+        } else if let m = mic {
+            m.stop()
+            mic = nil
+            deviceLock.lock()
+            if let h = handle { glide_mic_reset(h) }
+            deviceLock.unlock()
+        }
+    }
+
+    /// Turns the camera on, at the size the PC's app asked for, while it is used. Main thread only.
+    func setCamera(_ format: DevicesEvent.Format?, onDenied: @escaping () -> Void) {
+        guard let format else {
+            camera?.stop()
+            camera = nil
+            return
+        }
+        if camera == nil {
+            let c = CameraCapture { [weak self] data, key, w, h in
+                guard let self else { return }
+                self.deviceLock.lock()
+                defer { self.deviceLock.unlock() }
+                guard let handle = self.handle else { return }
+                data.withUnsafeBytes { raw in
+                    glide_camera_frame(handle, raw.bindMemory(to: UInt8.self).baseAddress, data.count, key, UInt32(w), UInt32(h))
+                }
+            }
+            c.onDenied = onDenied
+            camera = c
+        }
+        camera?.start(width: format.width, height: format.height)
+    }
+
+    func cameraKeyframe() {
+        camera?.requestKeyframe()
+    }
+
     /// Ends the session and guarantees no callback runs afterwards. Main thread only.
     func close() {
         guard let h = handle else { return }
         audio?.stop()
         audio = nil
+        mic?.stop()
+        mic = nil
+        camera?.stop()
+        camera = nil
+        deviceLock.lock()
         handle = nil
+        deviceLock.unlock()
         glide_free(h)
         box.release()
     }
@@ -116,6 +192,12 @@ final class RemoteSession {
             if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 delegate.sessionPath(PathKind(o["path"] as? String ?? ""))
             }
+        case GLIDE_EV_DEVICES:
+            if let e = try? dec.decode(DevicesEvent.self, from: data) { delegate.sessionDevices(e) }
+        case GLIDE_EV_CAMERA_KEYFRAME:
+            delegate.sessionCameraKeyframe()
+        case GLIDE_EV_WAKE_INFO:
+            if let e = try? dec.decode(WakeInfoEvent.self, from: data) { delegate.sessionWakeInfo(e.adapters) }
         case GLIDE_EV_DISCONNECTED:
             let o = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             delegate.sessionEnded(SessionError(code: o["code"] as? String ?? "lost", message: o["message"] as? String))
@@ -131,18 +213,19 @@ final class RemoteSession {
         pw.withCString { glide_password(h, $0) }
     }
 
-    func mouseMove(x: UInt16, y: UInt16) {
+    /// `display` is 0 for the main display, 1, 2… for extra ones.
+    func mouseMove(x: UInt16, y: UInt16, display: UInt32 = 0) {
         guard let h = handle else { return }
         inputLock.lock()
         moveSeq &+= 1
         let seq = moveSeq
         inputLock.unlock()
-        glide_mouse_move(h, x, y, seq)
+        glide_mouse_move_on(h, display, x, y, seq)
     }
 
-    func mouseButton(_ button: UInt8, down: Bool, x: UInt16, y: UInt16) {
+    func mouseButton(_ button: UInt8, down: Bool, x: UInt16, y: UInt16, display: UInt32 = 0) {
         guard let h = handle else { return }
-        glide_mouse_button(h, button, down, x, y)
+        glide_mouse_button_on(h, display, button, down, x, y)
     }
 
     func wheel(dx: Int16, dy: Int16) {

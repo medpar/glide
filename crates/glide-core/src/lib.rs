@@ -5,6 +5,7 @@
 pub mod audio;
 pub mod auth;
 pub mod crypto;
+pub mod files;
 pub mod p2p;
 pub mod proto;
 pub mod relay;
@@ -31,6 +32,21 @@ pub const CONFIGURE_SINCE: &str = "1.2.0";
 
 /// First release whose Mac decodes and renders 10-bit HEVC Main10 (`P010`).
 pub const TEN_BIT_SINCE: &str = "1.2.1";
+
+/// First release on both ends with the Mac's microphone and camera on the PC
+/// (`OfferDevices`, `Devices`, the `MIC` and `CAMERA` packet classes).
+pub const DEVICES_SINCE: &str = "1.3.0";
+
+/// First release whose PC offers the "files" tunnel: files dropped or pasted
+/// from the Mac, files copied on the PC for the Mac, and a shared Mac folder.
+pub const FILES_SINCE: &str = "1.3.0";
+
+/// First release on both ends with extra virtual monitors, one for each of
+/// the Mac's screens (`ConfigureExtraDisplays`, `InputOn`, `DISPLAY_VIDEO`).
+pub const DISPLAYS_SINCE: &str = "1.3.0";
+
+/// First release on both ends that exchanges what Wake on LAN needs (`WakeInfo`).
+pub const WAKE_SINCE: &str = "1.3.0";
 
 /// True when dotted version `v` is `min` or later ("1.10.0" > "1.9.2").
 /// Anything after a '-' or '+' is ignored; a part that isn't a number counts as 0.

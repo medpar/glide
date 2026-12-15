@@ -21,6 +21,7 @@ QUIC path when the network allows it. In order of priority:
 | `crates/glide-client` | Client library with a C API for the Mac app; `glide-cli`, a headless test client |
 | `crates/glide-host` | `glide.exe`, the Windows service; Windows code is in `src/win`, plus a synthetic host for any OS |
 | `crates/glide-host/driver` | Virtual Display Driver binaries (VirtualDrivers/Virtual-Display-Driver, MIT) |
+| `crates/glide-camera` | Glide Camera, the Windows 11 virtual camera's media source (a DLL that `glide-host`'s build.rs builds and glide.exe carries) |
 | `crates/glide-tools` | `glide-release`: signing keys, update manifests, opening health reports |
 | `mac/` | SwiftUI/AppKit app. `mac/project.yml` generates the Xcode project |
 | `server/` | Cloudflare Worker: relay (Durable Object `HostRoom`), download page, update files |
@@ -47,6 +48,15 @@ cargo run -p glide-host -- --console --synthetic --config /tmp/glide-host.json \
 target/release/glide-cli --relay http://127.0.0.1:8787 --id <host_id> --password test-pw \
   --seconds 5 --state /tmp/glide-cli --min-frames 2   # prints RESULT: OK
 ```
+
+The same host checks the 1.3.0 features. Start it with `GLIDE_DROP_DIR=<dir>` (where dropped
+files land) and `GLIDE_CLIPBOARD_FILES=<path>[:<path>…]` (files it offers as copied), then add
+to the `glide-cli` command above:
+
+- `--devices`: offers the microphone and camera and sends a tone and a test picture;
+- `--extra-display 1920x1080`: asks for a second monitor, decodes it and clicks on it;
+- `--files --send PATH`, `--paste PATH`, `--fetch-to DIR` or `--share DIR`: file transfer and a
+  shared folder, whose WebDAV address `glide-cli` prints (try it with `curl -X PROPFIND`).
 
 Stop the host and the relay when you're done. Without `--relay`, the host and `glide-cli` use
 the relay they were built for: `GLIDE_RELAY_URL` at build time, or `https://relay.invalid`

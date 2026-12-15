@@ -120,6 +120,25 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
     private var lastFit: FitSpec?
     private var fitWork: DispatchWorkItem?
 
+    // Files (SessionFiles.swift)
+    var files: FilesSession?
+    let transfer = TransferStatusModel()
+    var transferHost: NSHostingView<TransferStatus>?
+    var filesRetries = 0
+    /// Files copied on the PC, fetched when this Mac becomes the place to paste.
+    var pcClipboard: (token: UInt64, size: Int64)?
+    /// What each transfer is, for the status line.
+    var transfers: [UInt32: FileTransfer] = [:]
+    var resignObserver: NSObjectProtocol?
+    var statusHide: DispatchWorkItem?
+
+    // Use all monitors: the PC's extra displays, one window per other Mac screen.
+    private var extraWindows: [ExtraDisplayWindow] = []
+    private let extraLock = NSLock()
+    private var extraDecoders: [UInt32: VideoDecoder] = [:]
+    private var lastExtras: [[String: Int]]?
+    private var screensObserver: NSObjectProtocol?
+
     // MARK: Opening
 
     static func connect(_ pc: PC) {
@@ -138,7 +157,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         open[pc.id] = c
         PCStore.shared.active.insert(pc.id)
         c.showWindow(nil)
-        if pc.startFullScreen { c.window?.toggleFullScreen(nil) }
+        if pc.startFullScreen || c.usesAllMonitors { c.window?.toggleFullScreen(nil) }
         c.start()
     }
 
@@ -178,6 +197,12 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         overlayHost.frame = container.bounds
         overlayHost.autoresizingMask = [.width, .height]
         container.addSubview(sessionView)
+        let status = NSHostingView(rootView: TransferStatus(model: transfer))
+        status.frame = NSRect(x: (rect.width - 520) / 2, y: 0, width: 520, height: 64)
+        status.autoresizingMask = [.minXMargin, .maxXMargin, .maxYMargin]
+        status.isHidden = true
+        container.addSubview(status)
+        transferHost = status
         container.addSubview(overlayHost)
         win.contentView = container
 
@@ -213,10 +238,16 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
             self?.clipboard.flushBeforePaste(proceed) ?? false
         }
         clipboard.sendItems = { [weak self] items in self?.session?.sendClipboard(items) }
+        clipboard.onPasteFiles = { [weak self] urls, proceed in self?.pasteFiles(urls, then: proceed) }
+        resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.fetchPCClipboard()
+        }
 
         overlay.onCancel = { [weak self] in self?.window?.close() }
         overlay.onPassword = { [weak self] pw in self?.session?.password(pw) }
         overlay.onRetry = { [weak self] in self?.retry() }
+        overlay.onWake = { [weak self] in self?.wakeAndConnect() }
+        overlay.canWake = !pc.wake.isEmpty
         overlay.onTrustNewIdentity = { [weak self] in
             guard let self else { return }
             PCStore.shared.update(self.pcID) { $0.pinnedKey = nil }
@@ -283,6 +314,21 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         let s = RemoteSession(config: config(), delegate: self)
         session = s
         sessionView.session = s
+        lastExtras = nil
+        for w in extraWindows { w.view.session = s }
+    }
+
+    /// Until when an offline PC is being woken: connecting keeps retrying.
+    private var wakingUntil = Date.distantPast
+
+    private func wakeAndConnect() {
+        WakeOnLAN.wake(pc)
+        wakingUntil = Date().addingTimeInterval(120)
+        reconnectTimer?.invalidate()
+        reconnectAttempt = 0
+        overlay.phase = .connecting("Waking the PC…")
+        showOverlay()
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in self?.connect() }
     }
 
     private func retry() {
@@ -400,7 +446,10 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
     func windowDidEnterFullScreen(_ notification: Notification) { sendFit(after: 0.1) }
     func windowDidExitFullScreen(_ notification: Notification) { sendFit(after: 0.1) }
     func windowDidEndLiveResize(_ notification: Notification) { sendFit(after: 0.2) }
-    func windowDidChangeScreen(_ notification: Notification) { sendFit(after: 0.3) }
+    func windowDidChangeScreen(_ notification: Notification) {
+        sendFit(after: 0.3)
+        updateExtraDisplays(after: 0.6)
+    }
     func windowDidChangeBackingProperties(_ notification: Notification) { sendFit(after: 0.2) }
     func windowDidChangeOcclusionState(_ notification: Notification) {
         let visible = window?.occlusionState.contains(.visible) ?? true
@@ -453,6 +502,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
 
     func sessionConnected(_ e: ConnectedEvent) {
         connectedOnce = true
+        wakingUntil = .distantPast
         PCStore.shared.update(pcID) {
             $0.pinnedKey = e.host_key
             $0.hostName = e.host.name
@@ -470,6 +520,73 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         clipboard.mode = pc.clipboard
         clipboard.start()
         if pc.sound == .onThisMac { session?.startAudio() }
+        if screensObserver == nil {
+            screensObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.updateExtraDisplays(after: 1)
+            }
+        }
+        if pc.redirectMicrophone || pc.redirectCameras {
+            session?.offerDevices(mic: pc.redirectMicrophone, camera: pc.redirectCameras)
+        }
+        openFiles(pcVersion: e.host.version)
+        updateExtraDisplays(after: 0.5)
+    }
+
+    // MARK: Microphone and camera
+
+    func sessionDevices(_ e: DevicesEvent) {
+        let denied: (String) -> Void = { [weak self] kind in self?.privacyDenied(kind) }
+        session?.setMicrophone(pc.redirectMicrophone && e.mic.inUse) { denied("Microphone") }
+        session?.setCamera(pc.redirectCameras && e.camera.inUse ? (e.camera_format ?? .init(width: 1280, height: 720, fps: 30)) : nil) { denied("Camera") }
+        if pc.redirectMicrophone, e.mic.state == "unavailable", let r = e.mic.reason { pcNotice(r) }
+        if pc.redirectCameras, e.camera.state == "unavailable", let r = e.camera.reason { pcNotice(r) }
+    }
+
+    func sessionCameraKeyframe() {
+        session?.cameraKeyframe()
+    }
+
+    func sessionWakeInfo(_ adapters: [WakeAdapter]) {
+        overlay.canWake = !adapters.isEmpty
+        guard adapters != pc.wake else { return }
+        pc.wake = adapters
+        PCStore.shared.update(pcID) { $0.wake = adapters }
+    }
+
+    private var shownNotices = Set<String>()
+
+    /// Something the PC needs before its apps can use this Mac's devices; shown once per session,
+    /// until “Don't show again”.
+    private func pcNotice(_ text: String) {
+        let key = "hideNotice." + text
+        guard !shownNotices.contains(text), !UserDefaults.standard.bool(forKey: key), let win = window, win.attachedSheet == nil else { return }
+        shownNotices.insert(text)
+        let a = NSAlert()
+        a.messageText = "\(pc.displayName) can't use this Mac's microphone or camera yet"
+        a.informativeText = text
+        a.showsSuppressionButton = true
+        a.addButton(withTitle: "OK")
+        a.beginSheetModal(for: win) { [weak self] _ in
+            if a.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: key) }
+            if let self { self.window?.makeFirstResponder(self.sessionView) }
+        }
+    }
+
+    private func privacyDenied(_ kind: String) {
+        guard !shownNotices.contains(kind), let win = window, win.attachedSheet == nil else { return }
+        shownNotices.insert(kind)
+        let a = NSAlert()
+        a.messageText = "Glide can't use the \(kind.lowercased())"
+        a.informativeText = "To let apps on your PC use it, turn on Glide in Privacy & Security > \(kind) in System Settings."
+        a.addButton(withTitle: "Open System Settings")
+        a.addButton(withTitle: "Cancel")
+        a.beginSheetModal(for: win) { [weak self] resp in
+            if resp == .alertFirstButtonReturn {
+                let pane = kind == "Camera" ? "Privacy_Camera" : "Privacy_Microphone"
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
+            }
+            if let self { self.window?.makeFirstResponder(self.sessionView) }
+        }
     }
 
     func sessionHostInfo(_ info: HostInfo) {
@@ -543,10 +660,19 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         sessionView.inputEnabled = false
         sessionView.session = nil
         clipboard.stop()
+        closeFiles()
         session?.close()
         session = nil
         stats.connected = false
         if error.code == "cancelled" { return }
+        if error.code == "offline" || error.code == "timeout", Date() < wakingUntil {
+            // Still waking: a magic packet more, and another try.
+            WakeOnLAN.wake(pc)
+            overlay.phase = .connecting("Waking the PC…")
+            showOverlay()
+            reconnectTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.connect() }
+            return
+        }
         if connectedOnce && error.isTransient && pc.reconnect && reconnectAttempt < maxAttempts {
             reconnectAttempt += 1
             overlay.phase = .reconnecting(attempt: reconnectAttempt, of: maxAttempts)
@@ -565,6 +691,18 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
 
     func sessionCursor(id: UInt64, visible: Bool, image: CursorImage?) {
         sessionView.updateCursor(id: id, visible: visible, image: image)
+        if !extraWindows.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                self?.extraWindows.forEach { $0.updateCursor(id: id, visible: visible, image: image) }
+            }
+        }
+    }
+
+    func sessionDisplayVideo(_ display: UInt32, _ info: GlideVideoInfo, _ data: UnsafeBufferPointer<UInt8>) {
+        extraLock.lock()
+        let d = extraDecoders[display]
+        extraLock.unlock()
+        d?.submit(info, data)
     }
 
 
@@ -602,9 +740,12 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
 
     func windowWillClose(_ notification: Notification) {
         closing = true
+        closeExtraDisplays()
         saveThumbnail()
         reconnectTimer?.invalidate()
         clipboard.stop()
+        closeFiles()
+        if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
         session?.disconnect()
         session?.close()
         session = nil
@@ -785,5 +926,288 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
 
     @objc func disconnectSession(_ sender: Any?) {
         window?.close()
+    }
+}
+
+// MARK: - Files
+
+/// A file copy to or from the PC.
+struct FileTransfer {
+    enum Kind { case drop, paste, fetch }
+    let kind: Kind
+    let label: String
+    var then: (() -> Void)?
+}
+
+extension SessionController {
+    private var filesConfig: [String: Any] {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        var cfg: [String: Any] = [
+            "relay": Prefs.relay,
+            "host_id": pc.hostID,
+            "identity": Prefs.identity,
+            "name": Prefs.deviceName,
+            "os": "macOS \(v.majorVersion).\(v.minorVersion)",
+            "direct": Prefs.allowDirect,
+        ]
+        if let k = pc.pinnedKey { cfg["pinned_host_key"] = k }
+        return cfg
+    }
+
+    /// Opens the files tunnel once the PC has Glide 1.3.0 or later.
+    func openFiles(pcVersion: String) {
+        guard files == nil, pcVersion.compare("1.3.0", options: .numeric) != .orderedAscending else { return }
+        files = FilesSession(config: filesConfig) { [weak self] e in self?.filesEvent(e) }
+    }
+
+    func closeFiles() {
+        files?.close()
+        files = nil
+        sessionView.onDropFiles = nil
+        clipboard.filesAvailable = false
+        pcClipboard = nil
+        transfers.removeAll()
+        showStatus(nil)
+    }
+
+    private func filesEvent(_ e: FilesSession.Event) {
+        switch e {
+        case .open:
+            filesRetries = 0
+            clipboard.filesAvailable = true
+            sessionView.onDropFiles = { [weak self] urls in self?.dropFiles(urls) }
+            shareFolders()
+        case let .closed(reason):
+            NSLog("Glide: file transfer closed: \(reason)")
+            let busy = !transfers.isEmpty
+            closeFiles()
+            if busy { showStatus("File copy stopped: the connection to the PC was lost", for: 5) }
+            // Reopen while the session is still up.
+            guard !closing, session != nil, filesRetries < 5, let version = hostInfo?.version else { return }
+            filesRetries += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, self.session != nil, self.files == nil else { return }
+                self.openFiles(pcVersion: version)
+            }
+        case let .progress(xfer, sent, total):
+            guard let t = transfers[xfer], total > 0 else { return }
+            let f = Double(sent) / Double(total)
+            showStatus("\(t.label) \(Int(f * 100)) %", fraction: f, cancel: xfer)
+        case let .done(xfer, place):
+            guard let t = transfers.removeValue(forKey: xfer) else { return }
+            if t.kind == .paste {
+                showStatus(nil)
+                t.then?()
+            } else {
+                showStatus(place == "clipboard" ? nil : "Copied to \(place) on the PC", for: 3)
+            }
+        case let .fetched(xfer, paths):
+            transfers.removeValue(forKey: xfer)
+            showStatus(nil)
+            guard !paths.isEmpty else { return }
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.writeObjects(paths as [NSURL])
+            clipboard.noteOwnChange()
+        case let .failed(xfer, reason):
+            guard transfers.removeValue(forKey: xfer) != nil else { return }
+            showStatus(reason == "Cancelled" ? nil : "Couldn't copy the files: \(reason)", for: 5)
+        case let .clipboard(token, names, size):
+            pcClipboard = token == 0 || names.isEmpty ? nil : (token, size)
+        case let .shared(drive, error):
+            if let error {
+                showStatus("Couldn't show your folders on the PC: \(error)", for: 6)
+            } else if let drive, pc.redirectFolders {
+                showStatus("Your folders are on the PC as drive \(drive)", for: 4)
+            }
+        }
+    }
+
+    /// The PC's Folders settings: Mac folders as a drive on the PC.
+    func shareFolders() {
+        let folders = pc.redirectFolders ? pc.folders.filter { FileManager.default.fileExists(atPath: $0.path) } : []
+        guard !folders.isEmpty else { return }
+        files?.share(label: Prefs.deviceName, folders: folders)
+    }
+
+    private func describe(_ urls: [URL]) -> String {
+        urls.count == 1 ? "“\(urls[0].lastPathComponent)”" : "\(urls.count) items"
+    }
+
+    private func dropFiles(_ urls: [URL]) {
+        guard let files else { return }
+        let xfer = files.send(urls, paste: false)
+        transfers[xfer] = FileTransfer(kind: .drop, label: "Copying \(describe(urls)) to the PC…")
+        showStatus("Copying \(describe(urls)) to the PC…", fraction: 0, cancel: xfer)
+    }
+
+    /// ⌘V on the PC with files on this Mac's clipboard: copies them to the
+    /// PC's clipboard, then pastes.
+    private func pasteFiles(_ urls: [URL], then proceed: @escaping () -> Void) {
+        guard let files else { return proceed() }
+        let xfer = files.send(urls, paste: true)
+        transfers[xfer] = FileTransfer(kind: .paste, label: "Copying \(describe(urls)) to the PC…", then: proceed)
+        showStatus("Copying \(describe(urls)) to the PC…", fraction: 0, cancel: xfer)
+    }
+
+    /// Glide went to the background with files copied on the PC: they come
+    /// to this Mac's clipboard, up to 2 GB.
+    func fetchPCClipboard() {
+        guard let files, let clip = pcClipboard, pc.clipboard.receivesRemote, clip.size <= 2 << 30,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        pcClipboard = nil
+        let base = caches.appendingPathComponent("Glide/Clipboard", isDirectory: true)
+        // Earlier copies are no longer on the clipboard.
+        try? FileManager.default.removeItem(at: base)
+        let dest = base.appendingPathComponent(String(clip.token), isDirectory: true)
+        try? FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        let xfer = files.fetch(token: clip.token, into: dest)
+        transfers[xfer] = FileTransfer(kind: .fetch, label: "Copying from the PC…")
+    }
+
+    func showStatus(_ text: String?, fraction: Double? = nil, cancel xfer: UInt32? = nil, for seconds: Double? = nil) {
+        statusHide?.cancel()
+        transfer.text = text
+        transfer.fraction = fraction
+        transfer.onCancel = xfer.map { x in { [weak self] in self?.files?.cancel(x) } }
+        transferHost?.isHidden = text == nil
+        if let seconds, text != nil {
+            let work = DispatchWorkItem { [weak self] in self?.showStatus(nil) }
+            statusHide = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+        }
+    }
+}
+
+// MARK: - Use all monitors
+
+extension SessionController {
+    /// "Use all monitors" with more than one screen on this Mac.
+    var usesAllMonitors: Bool {
+        pc.useAllMonitors && pc.resolution == .matchMac && NSScreen.screens.count > 1
+    }
+
+    /// Pixel size and Windows DPI scale for a screen of `logical` points at
+    /// `backing`× (as for the main display: native Retina, within 3840 × 2400).
+    static func pixels(logical: CGSize, backing: CGFloat) -> (size: CGSize, scalePercent: Int) {
+        let lowCap = Prefs.maxBitrateKbps > 0 && Prefs.maxBitrateKbps <= 10_000
+        var scale = lowCap ? 1.0 : max(1.0, backing)
+        var w = logical.width * scale, h = logical.height * scale
+        let cap = min(1.0, 3840.0 / w, 2400.0 / h)
+        w *= cap
+        h *= cap
+        scale *= cap
+        let grow = max(1.0, 640.0 / w, 480.0 / h)
+        let even = { (v: CGFloat) in CGFloat((Int(v.rounded()) + 1) / 2 * 2) }
+        return (CGSize(width: even(w * grow), height: even(h * grow)), max(100, Int((scale * 100).rounded())))
+    }
+
+    private func fullScreenSize(_ screen: NSScreen) -> CGSize {
+        var s = screen.frame.size
+        s.height -= screen.safeAreaInsets.top
+        return s
+    }
+
+    /// Opens, moves or closes the extra windows to match this Mac's screens,
+    /// and tells the PC where they are.
+    func updateExtraDisplays(after delay: TimeInterval = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.syncExtraDisplays() }
+    }
+
+    private func syncExtraDisplays() {
+        guard !closing, let session, connectedOnce, let host = hostInfo,
+              host.version.compare("1.3.0", options: .numeric) != .orderedAscending else { return }
+        guard usesAllMonitors, let main = window?.screen ?? NSScreen.main else {
+            if !extraWindows.isEmpty || lastExtras?.isEmpty == false {
+                closeExtraWindows()
+                lastExtras = []
+                session.command(["extra_displays": [[String: Int]]()])
+            }
+            return
+        }
+        let others = NSScreen.screens.filter { $0.displayID != main.displayID }.prefix(3)
+        let mainPx = Self.pixels(logical: fullScreenSize(main), backing: main.backingScaleFactor).size
+        let ratio = mainPx.width / max(1, fullScreenSize(main).width)
+        var specs: [[String: Int]] = []
+        var rightEdge = Int(mainPx.width), leftEdge = 0
+        for screen in others.sorted(by: { abs($0.frame.midX - main.frame.midX) < abs($1.frame.midX - main.frame.midX) }) {
+            let (px, scalePercent) = Self.pixels(logical: fullScreenSize(screen), backing: screen.backingScaleFactor)
+            let (w, h) = (Int(px.width), Int(px.height))
+            // Where it sits beside the main screen, in the main screen's pixels; Windows needs screens to touch.
+            let dx = Int(((screen.frame.minX - main.frame.minX) * ratio).rounded())
+            let dy = Int(((main.frame.maxY - screen.frame.maxY) * ratio).rounded())
+            var x = 0, y = 0
+            if screen.frame.minX >= main.frame.maxX - 1 {
+                x = rightEdge; rightEdge += w
+                y = min(max(dy, -h + 1), Int(mainPx.height) - 1)
+            } else if screen.frame.maxX <= main.frame.minX + 1 {
+                leftEdge -= w; x = leftEdge
+                y = min(max(dy, -h + 1), Int(mainPx.height) - 1)
+            } else if screen.frame.minY >= main.frame.maxY - 1 {
+                y = -h
+                x = min(max(dx, -w + 1), Int(mainPx.width) - 1)
+            } else {
+                y = Int(mainPx.height)
+                x = min(max(dx, -w + 1), Int(mainPx.width) - 1)
+            }
+            let hz = min(120, max(30, screen.maximumFramesPerSecond)) > 60 ? 120 : 60
+            specs.append(["width": w, "height": h, "scale_percent": scalePercent, "x": x, "y": y, "hz": hz, "screen": Int(screen.displayID)])
+        }
+        // Windows for each, numbered in the same order.
+        for (i, spec) in specs.enumerated() {
+            let index = UInt32(i + 1)
+            guard let screen = NSScreen.screens.first(where: { Int($0.displayID) == spec["screen"] }) else { continue }
+            if let w = extraWindows.first(where: { $0.index == index }) {
+                w.move(to: screen)
+            } else if let w = ExtraDisplayWindow(index: index, screen: screen, title: "\(pc.displayName) (\(index + 1))", session: session) {
+                w.view.swapButtons = pc.swapMouseButtons
+                w.onClose = { [weak self] w in self?.extraClosed(w) }
+                extraLock.lock()
+                extraDecoders[index] = w.decoder
+                extraLock.unlock()
+                extraWindows.append(w)
+                w.present()
+            }
+        }
+        for w in extraWindows where w.index > UInt32(specs.count) { w.shutdown(); forget(w) }
+        let wire = specs.map { $0.filter { $0.key != "screen" } }
+        guard wire != lastExtras else { return }
+        lastExtras = wire
+        session.command(["extra_displays": wire])
+    }
+
+    private func forget(_ w: ExtraDisplayWindow) {
+        extraLock.lock()
+        extraDecoders[w.index] = nil
+        extraLock.unlock()
+        extraWindows.removeAll { $0 === w }
+    }
+
+    /// The person closed one of the extra windows: the PC drops that display and any after it.
+    private func extraClosed(_ w: ExtraDisplayWindow) {
+        forget(w)
+        let keep = extraWindows.filter { $0.index < w.index }
+        for x in extraWindows where x.index > w.index { x.shutdown(); forget(x) }
+        extraWindows = keep
+        guard let session, var wire = lastExtras else { return }
+        wire = Array(wire.prefix(Int(w.index) - 1))
+        lastExtras = wire
+        session.command(["extra_displays": wire])
+    }
+
+    private func closeExtraWindows() {
+        for w in extraWindows { w.shutdown() }
+        extraWindows.removeAll()
+        extraLock.lock()
+        extraDecoders.removeAll()
+        extraLock.unlock()
+    }
+
+    func closeExtraDisplays() {
+        closeExtraWindows()
+        if let o = screensObserver {
+            NotificationCenter.default.removeObserver(o)
+            screensObserver = nil
+        }
     }
 }

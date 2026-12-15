@@ -10,6 +10,9 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod clipimage;
 mod config;
+mod devices;
+mod files;
+mod wake;
 mod engine;
 mod h264;
 mod server;
@@ -31,6 +34,7 @@ fn main() -> Result<()> {
     match args.get(1).map(String::as_str) {
         Some("--console") => console(&args),
         Some("--ssh-session") => ssh::helper_main(),
+        Some("--files-session") => files::helper_main(),
         Some("--version") => {
             #[cfg(windows)]
             win::attach_console();

@@ -265,6 +265,10 @@ pub fn uninstall() -> Result<()> {
     reg_delete_value(HKEY_LOCAL_MACHINE, RUN_KEY, "Glide");
     super::vdisplay::uninstall();
     super::power::restore_lid();
+    // Glide Camera: a separate process, as when it was set up.
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = hidden(Command::new(exe).args(["--camera", "remove"])).status();
+    }
     unsafe {
         let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Glide"));
         let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(UNINSTALL_KEY));

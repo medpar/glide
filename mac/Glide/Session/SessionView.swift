@@ -7,6 +7,8 @@ final class SessionView: NSView {
     let renderer: Renderer
     let keyboard = KeyboardMapper()
     weak var session: RemoteSession?
+    /// 0 for the main display; 1, 2… for the extra ones of "Use all monitors".
+    var display: UInt32 = 0
     /// Remote frame size in pixels.
     var videoSize = CGSize(width: 1920, height: 1080) {
         didSet { if videoSize != oldValue { window?.invalidateCursorRects(for: self) } }
@@ -97,7 +99,11 @@ final class SessionView: NSView {
     }
 
     private func remotePoint(_ e: NSEvent) -> (UInt16, UInt16) {
-        let p = convert(e.locationInWindow, from: nil)
+        remotePoint(window: e.locationInWindow)
+    }
+
+    private func remotePoint(window location: NSPoint) -> (UInt16, UInt16) {
+        let p = convert(location, from: nil)
         let r = videoRect
         let nx = min(max((p.x - r.minX) / r.width, 0), 1)
         let ny = min(max((r.maxY - p.y) / r.height, 0), 1)
@@ -172,7 +178,7 @@ final class SessionView: NSView {
     private func move(_ e: NSEvent) {
         guard inputEnabled, let session else { return }
         let (x, y) = remotePoint(e)
-        session.mouseMove(x: x, y: y)
+        session.mouseMove(x: x, y: y, display: display)
     }
 
     /// Left and right swapped on the PC (the PC's Edit sheet).
@@ -182,7 +188,7 @@ final class SessionView: NSView {
         guard inputEnabled, let session else { return }
         if down { send(keyboard.mouseDown(e.modifierFlags)) }
         let (x, y) = remotePoint(e)
-        session.mouseButton(swapButtons && b < 2 ? 1 - b : b, down: down, x: x, y: y)
+        session.mouseButton(swapButtons && b < 2 ? 1 - b : b, down: down, x: x, y: y, display: display)
     }
 
     override func mouseMoved(with e: NSEvent) { move(e) }
@@ -227,6 +233,74 @@ final class SessionView: NSView {
         scrollY -= Double(dy)
         scrollX -= Double(dx)
         session.wheel(dx: -dx, dy: dy)
+    }
+
+    // MARK: Files dropped from Finder
+
+    /// Takes files dropped on the PC's screen; nil while the PC can't.
+    var onDropFiles: (([URL]) -> Void)? {
+        didSet {
+            if onDropFiles != nil { registerForDraggedTypes([.fileURL]) } else { unregisterDraggedTypes() }
+        }
+    }
+
+    private func droppedFiles(_ info: NSDraggingInfo) -> [URL]? {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        return urls?.isEmpty == false ? urls : nil
+    }
+
+    /// The PC's pointer follows the drag, so the folder under it shows where the files go.
+    private func dragOver(_ info: NSDraggingInfo) -> NSDragOperation {
+        guard inputEnabled, onDropFiles != nil, droppedFiles(info) != nil, let session else { return [] }
+        let (x, y) = remotePoint(window: info.draggingLocation)
+        session.mouseMove(x: x, y: y)
+        return .copy
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard dragOver(sender) == .copy, let urls = droppedFiles(sender) else { return false }
+        onDropFiles?(urls)
+        window?.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    // MARK: Trackpad gestures
+
+    private var pinch: CGFloat = 0
+
+    /// Pinch: Ctrl + wheel, which zooms in Windows apps.
+    override func magnify(with e: NSEvent) {
+        guard inputEnabled, Prefs.pinchToZoom, let session else { return }
+        if e.phase == .began { pinch = 0 }
+        pinch += e.magnification
+        // About one wheel notch per 8 % of pinch.
+        let notches = Int(pinch / 0.08)
+        guard notches != 0 else { return }
+        pinch -= CGFloat(notches) * 0.08
+        session.key(0x1D, down: true)
+        session.wheel(dx: 0, dy: Int16(clamping: notches * 120))
+        session.key(0x1D, down: false)
+    }
+
+    /// Three-finger swipes (when Trackpad settings hand them to apps): up or
+    /// down opens and closes Task View, left and right switch virtual desktops.
+    override func swipe(with e: NSEvent) {
+        guard inputEnabled, Prefs.swipeGestures, let session else { return }
+        let keys: [UInt16]
+        if e.deltaX > 0 {
+            keys = [0x1D, 0x15B, 0x14B]
+        } else if e.deltaX < 0 {
+            keys = [0x1D, 0x15B, 0x14D]
+        } else if e.deltaY != 0 {
+            keys = [0x15B, 0x0F]
+        } else {
+            return
+        }
+        for k in keys { session.key(k, down: true) }
+        for k in keys.reversed() { session.key(k, down: false) }
     }
 
     // MARK: Keyboard

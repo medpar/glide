@@ -74,6 +74,13 @@ pub fn run(pipe_name: &str) -> Result<()> {
     let pipe = Arc::new(Pipe::connect(pipe_name)?);
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<AgentCmd>();
     let reader = pipe.clone();
+    // Dedicated outbound pipe writer so the capture/encode thread never waits
+    // on pipe I/O or a large clipboard write.
+    let (out_tx, out_rx) = std::sync::mpsc::channel::<AgentEvent>();
+    let emit: super::engine::Emit = Arc::new(move |e: AgentEvent| {
+        let _ = out_tx.send(e);
+    });
+    let device_emit = emit.clone();
     std::thread::Builder::new().name("agent-pipe".into()).spawn(move || {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -84,6 +91,15 @@ pub fn run(pipe_name: &str) -> Result<()> {
                     // Keys and mouse go straight to the injector.
                     Ok(AgentCmd::Input(e)) if super::engine::send_input_direct(&e) => {}
                     Ok(cmd) => {
+                        // The Mac's microphone and camera never wait behind the picture.
+                        let mut cmd = Some(cmd);
+                        if super::devices::handle(&mut cmd, &device_emit) {
+                            continue;
+                        }
+                        let Some(cmd) = cmd else { continue };
+                        if matches!(cmd, AgentCmd::Shutdown) {
+                            super::devices::stop();
+                        }
                         if cmd_tx.send(cmd).is_err() {
                             break;
                         }
@@ -91,15 +107,13 @@ pub fn run(pipe_name: &str) -> Result<()> {
                     Err(e) => warn!("bad command: {e}"),
                 },
                 Err(_) => {
+                    super::devices::stop();
                     let _ = cmd_tx.send(AgentCmd::Shutdown);
                     break;
                 }
             }
         }
     })?;
-    // Dedicated outbound pipe writer so the capture/encode thread never waits
-    // on pipe I/O or a large clipboard write.
-    let (out_tx, out_rx) = std::sync::mpsc::channel::<AgentEvent>();
     let writer = pipe.clone();
     std::thread::Builder::new().name("agent-pipe-out".into()).spawn(move || {
         unsafe {
@@ -111,11 +125,10 @@ pub fn run(pipe_name: &str) -> Result<()> {
             }
         }
     })?;
-    let emit: super::engine::Emit = Arc::new(move |e: AgentEvent| {
-        let _ = out_tx.send(e);
-    });
     info!("agent running in session {}", super::desktop::current_session());
-    super::engine::run(cmd_rx, emit)
+    let r = super::engine::run(cmd_rx, emit);
+    super::devices::stop();
+    r
 }
 
 struct PipeSink(Arc<Pipe>);
@@ -226,6 +239,17 @@ impl Backend for AgentBackend {
         }
         let exe = std::env::current_exe()?;
         spawn_user_with_pipes(session, &format!("\"{}\" --ssh-session", exe.display()))
+    }
+
+    /// The files helper runs as the user signed in on the PC, too.
+    fn spawn_files(&self) -> Result<crate::ssh::tunnel::Helper> {
+        let session = unsafe { WTSGetActiveConsoleSessionId() };
+        if session == 0xFFFF_FFFF {
+            bail!("Nobody is signed in on the PC.");
+        }
+        super::files::prepare_webclient();
+        let exe = std::env::current_exe()?;
+        spawn_user_with_pipes(session, &format!("\"{}\" --files-session", exe.display()))
     }
 
     fn open(&self) -> Result<EngineLink> {

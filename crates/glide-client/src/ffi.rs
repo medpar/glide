@@ -34,6 +34,9 @@ pub struct GlideCallbacks {
     pub on_cursor: Option<
         unsafe extern "C" fn(ctx: *mut c_void, id: u64, visible: bool, rgba: *const u8, w: u32, h: u32, hot_x: u32, hot_y: u32),
     >,
+    /// A frame of extra display `display` (1, 2…) for "Use all monitors".
+    pub on_display_video:
+        Option<unsafe extern "C" fn(ctx: *mut c_void, display: u32, info: *const GlideVideoInfo, data: *const u8, len: usize)>,
 }
 
 unsafe impl Send for GlideCallbacks {}
@@ -46,11 +49,32 @@ pub const EV_CLIPBOARD: u32 = 4;
 pub const EV_STATS: u32 = 5;
 pub const EV_PATH: u32 = 6;
 pub const EV_DISCONNECTED: u32 = 7;
+pub const EV_DEVICES: u32 = 8;
+pub const EV_CAMERA_KEYFRAME: u32 = 9;
+pub const EV_WAKE_INFO: u32 = 10;
 
 pub struct GlideSession {
     handle: client::Handle,
     cbs: Arc<RwLock<Option<GlideCallbacks>>>,
     audio: Arc<AudioOut>,
+    mic: Mutex<MicIn>,
+    camera_frame: std::sync::atomic::AtomicU32,
+}
+
+/// The Mac's microphone on its way to the PC: 10 ms Opus packets.
+#[derive(Default)]
+struct MicIn {
+    encoder: Option<glide_core::audio::Encoder>,
+    pending: Vec<f32>,
+    seq: u32,
+}
+
+fn device_json(d: &DeviceState) -> serde_json::Value {
+    match d {
+        DeviceState::Unavailable(reason) => json!({ "state": "unavailable", "reason": reason }),
+        DeviceState::Ready => json!({ "state": "ready" }),
+        DeviceState::InUse => json!({ "state": "in_use" }),
+    }
 }
 
 /// Decoded PC audio waiting for the Mac's output device.
@@ -201,6 +225,24 @@ pub unsafe extern "C" fn glide_connect(config_json: *const c_char, callbacks: Gl
                     }
                 }
             }
+            Event::DisplayVideo { display, header, data } => {
+                let guard = cbs.read().unwrap();
+                if let Some(cb) = guard.as_ref() {
+                    if let Some(f) = cb.on_display_video {
+                        let info = GlideVideoInfo {
+                            frame_id: header.frame_id,
+                            flags: header.flags as u32,
+                            codec: header.codec.as_u8() as u32,
+                            width: header.width as u32,
+                            height: header.height as u32,
+                            capture_us: header.capture_us,
+                            encode_us: header.encode_us,
+                            latency_us: -1,
+                        };
+                        unsafe { f(cb.ctx, display as u32, &info, data.as_ptr(), data.len()) };
+                    }
+                }
+            }
             Event::Cursor { id, visible, shape } => {
                 let guard = cbs.read().unwrap();
                 if let Some(cb) = guard.as_ref() {
@@ -215,6 +257,24 @@ pub unsafe extern "C" fn glide_connect(config_json: *const c_char, callbacks: Gl
                 }
             }
             Event::Audio { seq, data } => a2.receive(seq, &data),
+            Event::Devices { mic, camera, camera_format } => emit(
+                cbs,
+                EV_DEVICES,
+                json!({ "mic": device_json(&mic), "camera": device_json(&camera), "camera_format": camera_format.map(|f| json!({
+                    "width": f.width, "height": f.height, "fps": f.fps,
+                })) }),
+            ),
+            Event::CameraKeyframe => emit(cbs, EV_CAMERA_KEYFRAME, json!({})),
+            Event::WakeInfo(adapters) => emit(
+                cbs,
+                EV_WAKE_INFO,
+                json!({ "adapters": adapters.iter().map(|a| json!({
+                    "mac": a.mac.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"),
+                    "ipv4": a.ipv4.map(|(ip, prefix)| format!("{}.{}.{}.{}/{prefix}", ip[0], ip[1], ip[2], ip[3])),
+                    "wired": a.wired,
+                    "armed": a.armed,
+                })).collect::<Vec<_>>() }),
+            ),
         }
     });
     let handle = match cfg {
@@ -228,7 +288,7 @@ pub unsafe extern "C" fn glide_connect(config_json: *const c_char, callbacks: Gl
             client::spawn_dead()
         }
     };
-    Box::into_raw(Box::new(GlideSession { handle, cbs, audio }))
+    Box::into_raw(Box::new(GlideSession { handle, cbs, audio, mic: Mutex::new(MicIn::default()), camera_frame: Default::default() }))
 }
 
 unsafe fn session<'a>(s: *mut GlideSession) -> Option<&'a GlideSession> {
@@ -260,6 +320,35 @@ pub unsafe extern "C" fn glide_mouse_button(s: *mut GlideSession, button: u8, do
     };
     if let Some(s) = unsafe { session(s) } {
         s.handle.send(Cmd::Input(InputEvent::MouseButton { button, down, x, y }));
+    }
+}
+
+/// Pointer motion on extra display `display` (1, 2…); 0 is the main one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_mouse_move_on(s: *mut GlideSession, display: u32, x: u16, y: u16, seq: u16) {
+    if display == 0 {
+        return unsafe { glide_mouse_move(s, x, y, seq) };
+    }
+    if let Some(s) = unsafe { session(s) } {
+        s.handle.send(Cmd::InputOn { display: display as u8, event: InputEvent::MouseMove { x, y, seq }, lossy: true });
+    }
+}
+
+/// A click on extra display `display` (1, 2…); 0 is the main one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_mouse_button_on(s: *mut GlideSession, display: u32, button: u8, down: bool, x: u16, y: u16) {
+    if display == 0 {
+        return unsafe { glide_mouse_button(s, button, down, x, y) };
+    }
+    let button = match button {
+        0 => MouseButton::Left,
+        1 => MouseButton::Right,
+        2 => MouseButton::Middle,
+        3 => MouseButton::Back,
+        _ => MouseButton::Forward,
+    };
+    if let Some(s) = unsafe { session(s) } {
+        s.handle.send(Cmd::InputOn { display: display as u8, event: InputEvent::MouseButton { button, down, x, y }, lossy: false });
     }
 }
 
@@ -314,6 +403,9 @@ pub unsafe extern "C" fn glide_command(s: *mut GlideSession, command_json: *cons
     if v.get("keyframe").is_some() {
         send(Msg::RequestKeyframe);
     }
+    if let Some(d) = v.get("display_keyframe").and_then(|x| x.as_u64()) {
+        send(Msg::DisplayKeyframe { display: d as u8 });
+    }
     if let Some(items) = v.get("clipboard").and_then(|x| x.as_array()) {
         let items: Vec<ClipItem> = items
             .iter()
@@ -359,6 +451,25 @@ pub unsafe extern "C" fn glide_command(s: *mut GlideSession, command_json: *cons
     }
     if let Some(kbps) = v.get("max_bitrate").and_then(|x| x.as_u64()) {
         send(Msg::SetMaxBitrate { kbps: kbps as u32 });
+    }
+    if let Some(list) = v.get("extra_displays").and_then(|x| x.as_array()) {
+        let n = |d: &serde_json::Value, k: &str| d.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
+        let displays = list
+            .iter()
+            .map(|d| DisplaySpec {
+                width: n(d, "width") as u32,
+                height: n(d, "height") as u32,
+                scale_percent: n(d, "scale_percent") as u32,
+                x: n(d, "x") as i32,
+                y: n(d, "y") as i32,
+                hz: n(d, "hz") as u32,
+            })
+            .collect();
+        send(Msg::ConfigureExtraDisplays { displays });
+    }
+    if let Some(o) = v.get("offer_devices").and_then(|x| x.as_object()) {
+        let flag = |k: &str| o.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        send(Msg::OfferDevices { mic: flag("mic"), camera: flag("camera") });
     }
     if let Some(cfg) = v.get("configure_stream").and_then(|x| x.as_object()) {
         let resolution = cfg.get("resolution").and_then(|x| x.as_array()).and_then(|a| {
@@ -449,6 +560,71 @@ pub unsafe extern "C" fn glide_audio_stats(s: *const GlideSession) -> GlideAudio
     }
 }
 
+/// The Mac's microphone: `frames` interleaved samples of `channels` (1 or 2)
+/// at 48 kHz. Sent to the PC in 10 ms Opus packets. Call from one thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_mic_push(s: *const GlideSession, samples: *const f32, frames: u32, channels: u32) {
+    use glide_core::audio::{CHANNELS, Encoder, FRAME};
+    let Some(s) = (unsafe { s.as_ref() }) else { return };
+    if samples.is_null() || frames == 0 || !(1..=2).contains(&channels) {
+        return;
+    }
+    let input = unsafe { std::slice::from_raw_parts(samples, frames as usize * channels as usize) };
+    let Ok(mut mic) = s.mic.lock() else { return };
+    if mic.encoder.is_none() {
+        mic.encoder = Encoder::new_voice(40_000);
+    }
+    if channels == 1 {
+        mic.pending.extend(input.iter().flat_map(|&v| [v, v]));
+    } else {
+        mic.pending.extend_from_slice(input);
+    }
+    let packet = FRAME * CHANNELS;
+    let mut start = 0;
+    while mic.pending.len() - start >= packet {
+        let pcm: Vec<f32> = mic.pending[start..start + packet].to_vec();
+        start += packet;
+        let seq = mic.seq;
+        mic.seq = mic.seq.wrapping_add(1);
+        if let Some(data) = mic.encoder.as_mut().and_then(|e| e.encode(&pcm)) {
+            s.handle.send(Cmd::Mic { seq, data });
+        }
+    }
+    mic.pending.drain(..start);
+}
+
+/// The microphone stopped: the next push starts a new stream.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_mic_reset(s: *const GlideSession) {
+    if let Some(s) = unsafe { s.as_ref() } {
+        if let Ok(mut mic) = s.mic.lock() {
+            mic.pending.clear();
+        }
+    }
+}
+
+/// The Mac's camera: one H.264 frame in Annex B form (start codes, with SPS
+/// and PPS before each keyframe).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_camera_frame(s: *const GlideSession, data: *const u8, len: usize, keyframe: bool, width: u32, height: u32) {
+    let Some(s) = (unsafe { s.as_ref() }) else { return };
+    if data.is_null() || len == 0 {
+        return;
+    }
+    let frame_id = s.camera_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let header = VideoHeader {
+        frame_id,
+        flags: if keyframe { video_flags::KEYFRAME } else { 0 },
+        codec: Codec::H264,
+        width: width.min(u16::MAX as u32) as u16,
+        height: height.min(u16::MAX as u32) as u16,
+        capture_us: now_us(),
+        encode_us: 0,
+    };
+    let data = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+    s.handle.send(Cmd::Camera { header, data });
+}
+
 /// Ask the session to end; a disconnected event follows.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glide_disconnect(s: *mut GlideSession) {
@@ -523,4 +699,137 @@ mod tests {
         assert_eq!(encoded.len() % 4, 0);
         assert!(!encoded.contains('-') && !encoded.contains('_'));
     }
+}
+
+// ---- the "files" tunnel ----
+
+/// Called with one JSON event: {"event":"open"}, {"event":"progress","xfer","sent","total"},
+/// {"event":"done","xfer","place"}, {"event":"fetched","xfer","paths"}, {"event":"failed","xfer","reason"},
+/// {"event":"clipboard","token","entries":[{"path","dir","size"}]}, {"event":"shared","drive","error"},
+/// {"event":"closed","reason"}.
+pub type GlideFilesEvent = Option<unsafe extern "C" fn(ctx: *mut std::ffi::c_void, json: *const c_char)>;
+
+struct FilesCb {
+    ctx: *mut std::ffi::c_void,
+    f: GlideFilesEvent,
+}
+unsafe impl Send for FilesCb {}
+unsafe impl Sync for FilesCb {}
+
+pub struct GlideFiles {
+    handle: crate::files::Handle,
+    cbs: Arc<RwLock<Option<FilesCb>>>,
+    next: std::sync::atomic::AtomicU32,
+}
+
+fn files_json(e: crate::files::Event) -> serde_json::Value {
+    use crate::files::Event as E;
+    match e {
+        E::Open => json!({ "event": "open" }),
+        E::Progress { xfer, sent, total } => json!({ "event": "progress", "xfer": xfer, "sent": sent, "total": total }),
+        E::Done { xfer, place } => json!({ "event": "done", "xfer": xfer, "place": place }),
+        E::Fetched { xfer, paths } => json!({ "event": "fetched", "xfer": xfer, "paths": paths }),
+        E::Failed { xfer, reason } => json!({ "event": "failed", "xfer": xfer, "reason": reason }),
+        E::Clipboard { token, entries } => json!({
+            "event": "clipboard",
+            "token": token,
+            "entries": entries.iter().map(|e| json!({ "path": e.path, "dir": e.dir, "size": e.size })).collect::<Vec<_>>(),
+        }),
+        E::Shared { drive, error } => json!({ "event": "shared", "drive": drive, "error": error }),
+        E::Closed { reason } => json!({ "event": "closed", "reason": reason }),
+    }
+}
+
+/// Opens the files tunnel to the PC in `config_json` (as for glide_connect).
+/// Events come on Glide's threads. Free with glide_files_free.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_files_open(config_json: *const c_char, ctx: *mut std::ffi::c_void, on_event: GlideFilesEvent) -> *mut GlideFiles {
+    let cbs = Arc::new(RwLock::new(Some(FilesCb { ctx, f: on_event })));
+    let c2 = cbs.clone();
+    let events: Arc<dyn Fn(crate::files::Event) + Send + Sync> = Arc::new(move |e| {
+        let guard = c2.read().unwrap();
+        if let Some(FilesCb { ctx, f: Some(f) }) = guard.as_ref() {
+            let s = CString::new(files_json(e).to_string()).unwrap_or_default();
+            unsafe { f(*ctx, s.as_ptr()) };
+        }
+    });
+    let cfg: ConnectConfig = match serde_json::from_str(&unsafe { cstr(config_json) }) {
+        Ok(c) => c,
+        Err(e) => {
+            let ev = events.clone();
+            runtime().spawn(async move { ev(crate::files::Event::Closed { reason: format!("bad config: {e}") }) });
+            ConnectConfig { host_id: String::new(), ..Default::default() }
+        }
+    };
+    let handle = crate::files::spawn(runtime().handle(), cfg, events);
+    Box::into_raw(Box::new(GlideFiles { handle, cbs, next: std::sync::atomic::AtomicU32::new(1) }))
+}
+
+fn json_paths(s: &str) -> Vec<std::path::PathBuf> {
+    serde_json::from_str::<Vec<String>>(s).unwrap_or_default().into_iter().map(Into::into).collect()
+}
+
+/// Sends files and folders (a JSON array of paths) to the PC: purpose 0
+/// drops them where the PC's pointer is, 1 puts them on its clipboard.
+/// Returns the transfer's number.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_files_send(f: *const GlideFiles, paths_json: *const c_char, purpose: u32) -> u32 {
+    let Some(f) = (unsafe { f.as_ref() }) else { return 0 };
+    let xfer = f.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let purpose = if purpose == 1 { glide_core::files::Purpose::Paste } else { glide_core::files::Purpose::Drop };
+    f.handle.send(crate::files::Cmd::Send { xfer, paths: json_paths(&unsafe { cstr(paths_json) }), purpose });
+    xfer
+}
+
+/// Copies the files of the PC's clipboard `token` into the folder `dest`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_files_fetch(f: *const GlideFiles, token: u64, dest: *const c_char) -> u32 {
+    let Some(f) = (unsafe { f.as_ref() }) else { return 0 };
+    let xfer = f.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    f.handle.send(crate::files::Cmd::Fetch { xfer, token, dest: unsafe { cstr(dest) }.into() });
+    xfer
+}
+
+/// Shows Mac folders on the PC as a drive named `label`:
+/// [{"name","path","read_only"}]; an empty array stops.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_files_share(f: *const GlideFiles, label: *const c_char, folders_json: *const c_char) {
+    let Some(f) = (unsafe { f.as_ref() }) else { return };
+    #[derive(serde::Deserialize)]
+    struct Folder {
+        name: String,
+        path: String,
+        #[serde(default)]
+        read_only: bool,
+    }
+    let folders: Vec<Folder> = serde_json::from_str(&unsafe { cstr(folders_json) }).unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    let folders = folders
+        .into_iter()
+        .filter_map(|x| {
+            let name = glide_core::files::windows_name(x.name.trim());
+            let name = glide_core::files::unique_name(&name, |n| seen.contains(&n.to_lowercase()));
+            seen.insert(name.to_lowercase());
+            Some((name, std::path::PathBuf::from(x.path), x.read_only))
+        })
+        .collect();
+    f.handle.send(crate::files::Cmd::Share { label: unsafe { cstr(label) }, folders });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_files_cancel(f: *const GlideFiles, xfer: u32) {
+    if let Some(f) = unsafe { f.as_ref() } {
+        f.handle.send(crate::files::Cmd::Cancel { xfer });
+    }
+}
+
+/// Closes the tunnel. Must not be called from inside a callback; no callback runs after it returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_files_free(f: *mut GlideFiles) {
+    if f.is_null() {
+        return;
+    }
+    let f = unsafe { Box::from_raw(f) };
+    *f.cbs.write().unwrap() = None;
+    drop(f.handle);
 }

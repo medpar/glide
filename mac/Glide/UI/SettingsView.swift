@@ -10,6 +10,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             KeyboardSettings()
                 .tabItem { Label("Keyboard", systemImage: "keyboard") }
+            TrackpadSettings()
+                .tabItem { Label("Trackpad", systemImage: "rectangle.and.hand.point.up.left") }
             AdvancedSettings()
                 .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
         }
@@ -131,6 +133,31 @@ struct KeyboardSettings: View {
         } else {
             ShortcutTap.askOnce()
         }
+    }
+}
+
+private struct TrackpadSettings: View {
+    @State private var pinch = Prefs.pinchToZoom
+    @State private var swipe = Prefs.swipeGestures
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Pinch to zoom", isOn: $pinch)
+                    .onChange(of: pinch) { _, v in Prefs.pinchToZoom = v }
+            } footer: {
+                Text("Sends Ctrl and the scroll wheel, which zooms in most Windows apps.").foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Swipe with three fingers", isOn: $swipe)
+                    .onChange(of: swipe) { _, v in Prefs.swipeGestures = v }
+            } footer: {
+                Text("Swipe up for Task View, left or right to switch desktops. Works when Trackpad settings use three fingers to swipe between pages.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

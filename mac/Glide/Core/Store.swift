@@ -81,6 +81,16 @@ enum Prefs {
         get { d.object(forKey: "allowDirect") as? Bool ?? true }
         set { d.set(newValue, forKey: "allowDirect") }
     }
+    /// Pinch on the trackpad sends Ctrl + wheel.
+    static var pinchToZoom: Bool {
+        get { d.object(forKey: "pinchToZoom") as? Bool ?? true }
+        set { d.set(newValue, forKey: "pinchToZoom") }
+    }
+    /// Three-finger swipes open Task View and switch virtual desktops.
+    static var swipeGestures: Bool {
+        get { d.object(forKey: "swipeGestures") as? Bool ?? true }
+        set { d.set(newValue, forKey: "swipeGestures") }
+    }
     static var preferHEVC: Bool {
         get { d.object(forKey: "preferHEVC") as? Bool ?? true }
         set { d.set(newValue, forKey: "preferHEVC") }

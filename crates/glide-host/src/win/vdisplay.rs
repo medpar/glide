@@ -141,10 +141,10 @@ pub fn install() -> Result<()> {
         Ok(xml) if xml.contains(RATES) => {}
         Ok(xml) => {
             let kept: Vec<(u32, u32)> = sizes_in(&xml).into_iter().filter(|s| !STANDARD.contains(s)).collect();
-            write_settings(&kept)?;
+            write_settings(&kept, 1)?;
         }
         Err(_) => {
-            write_settings(&[])?;
+            write_settings(&[], 1)?;
         }
     }
     reg_set(DRIVER_KEY, "VDDPATH", &d.display().to_string())?;
@@ -344,9 +344,14 @@ fn sizes_in(xml: &str) -> Vec<(u32, u32)> {
     out
 }
 
-/// Writes the settings with `wanted` first (the size Windows picks on its own).
-/// Returns whether the file changed.
-fn write_settings(wanted: &[(u32, u32)]) -> Result<bool> {
+/// How many virtual monitors the settings ask for.
+fn count_in(xml: &str) -> usize {
+    xml.split("<count>").nth(1).and_then(|r| r.split('<').next()).and_then(|v| v.trim().parse().ok()).unwrap_or(1)
+}
+
+/// Writes the settings with `wanted` first (the size Windows picks on its own)
+/// and `count` monitors. Returns whether the file changed.
+fn write_settings(wanted: &[(u32, u32)], count: usize) -> Result<bool> {
     let mut sizes: Vec<(u32, u32)> = Vec::new();
     for &s in wanted.iter().chain(STANDARD.iter()) {
         if !sizes.contains(&s) {
@@ -359,6 +364,7 @@ fn write_settings(wanted: &[(u32, u32)]) -> Result<bool> {
         .map(|(w, h)| format!("        <resolution><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>\r\n"))
         .collect();
     let xml = SETTINGS.replace("        <!--RESOLUTIONS-->\r\n", &list).replace("        <!--RESOLUTIONS-->\n", &list);
+    let xml = xml.replace("<count>1</count>", &format!("<count>{}</count>", count.clamp(1, 4)));
     write_if_changed(&settings_path(), xml.as_bytes())
 }
 
@@ -414,8 +420,21 @@ fn gdi_name(p: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
     Some(String::from_utf16_lossy(&name.viewGdiDeviceName).trim_end_matches('\0').to_string())
 }
 
+/// The virtual monitors' paths, one per monitor, in a fixed order: the
+/// first is the main one, any others are extra Mac screens.
+fn virtual_paths(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Vec<DISPLAYCONFIG_PATH_INFO> {
+    let mut out: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
+    for p in query(flags).unwrap_or_default() {
+        if p.targetInfo.targetAvailable.as_bool() && is_virtual(&p) && !out.iter().any(|q| q.targetInfo.id == p.targetInfo.id) {
+            out.push(p);
+        }
+    }
+    out.sort_by_key(|p| p.targetInfo.id);
+    out
+}
+
 fn virtual_path(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<DISPLAYCONFIG_PATH_INFO> {
-    query(flags).ok()?.into_iter().find(|p| p.targetInfo.targetAvailable.as_bool() && is_virtual(p))
+    virtual_paths(flags).into_iter().next()
 }
 
 /// For the log when the virtual monitor doesn't show up.
@@ -455,16 +474,22 @@ fn wait_for(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// Makes the virtual monitor the only active display.
-fn activate_only(p: &DISPLAYCONFIG_PATH_INFO) -> Result<()> {
-    let mut path = *p;
-    path.flags = DISPLAYCONFIG_PATH_ACTIVE;
-    path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-    path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+/// Makes the virtual monitors the only active displays.
+fn activate_only(ps: &[DISPLAYCONFIG_PATH_INFO]) -> Result<()> {
+    let paths: Vec<DISPLAYCONFIG_PATH_INFO> = ps
+        .iter()
+        .map(|p| {
+            let mut path = *p;
+            path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            path
+        })
+        .collect();
     let base = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
-    let mut r = unsafe { SetDisplayConfig(Some(&[path]), None, base | SDC_SAVE_TO_DATABASE) };
+    let mut r = unsafe { SetDisplayConfig(Some(&paths), None, base | SDC_SAVE_TO_DATABASE) };
     if r != 0 {
-        r = unsafe { SetDisplayConfig(Some(&[path]), None, base) };
+        r = unsafe { SetDisplayConfig(Some(&paths), None, base) };
     }
     if r != 0 {
         bail!("SetDisplayConfig failed ({r})");
@@ -530,21 +555,39 @@ pub fn set_active_scale(target_percent: u32) -> bool {
     true
 }
 
+/// An extra virtual monitor for another Mac screen ("Use all monitors").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extra {
+    pub w: u32,
+    pub h: u32,
+    pub hz: u32,
+    pub scale_percent: u32,
+    /// Top-left corner on the PC's desktop; the main monitor is at 0, 0.
+    pub x: i32,
+    pub y: i32,
+}
+
 /// Shows the PC's desktop on a virtual monitor of exactly `w`×`h` at `hz` with
-/// `scale_percent` Windows DPI scaling and turns the PC's own screens off.
-/// Returns the virtual monitor's GDI name.
-pub fn show(w: u32, h: u32, hz: u32, scale_percent: u32) -> Result<String> {
+/// `scale_percent` Windows DPI scaling, plus `extras` more virtual monitors
+/// beside it, and turns the PC's own screens off. Returns the GDI names of the
+/// main monitor and of each extra one.
+pub fn show_with(w: u32, h: u32, hz: u32, scale_percent: u32, extras: &[Extra]) -> Result<(String, Vec<String>)> {
     let dev = Device::find().context("the virtual display driver is not installed")?;
+    let count = 1 + extras.len().min(3);
+    let extras = &extras[..count - 1];
     let mut wanted = vec![(w, h)];
+    wanted.extend(extras.iter().map(|e| (e.w, e.h)));
     if let Ok(xml) = std::fs::read_to_string(settings_path()) {
         // Keep sizes asked for earlier so switching back needs no restart.
         wanted.extend(sizes_in(&xml).into_iter().filter(|s| !STANDARD.contains(s)).take(16));
     }
-    let listed = std::fs::read_to_string(settings_path()).map(|x| x.contains(RATES) && sizes_in(&x).contains(&(w, h))).unwrap_or(false);
+    let listed = std::fs::read_to_string(settings_path())
+        .map(|x| x.contains(RATES) && count_in(&x) == count && wanted[..count].iter().all(|s| sizes_in(&x).contains(s)))
+        .unwrap_or(false);
     if !listed {
-        write_settings(&wanted)?;
+        write_settings(&wanted, count)?;
         if dev.enabled() {
-            // The driver reads its sizes when it starts.
+            // The driver reads its sizes and monitor count when it starts.
             dev.set_enabled(false)?;
             wait_for(Duration::from_secs(5), || !dev.enabled() && virtual_path(QDC_ALL_PATHS).is_none());
         }
@@ -553,7 +596,8 @@ pub fn show(w: u32, h: u32, hz: u32, scale_percent: u32) -> Result<String> {
     if !was_on {
         dev.set_enabled(true)?;
     }
-    let mut appeared = wait_for(Duration::from_secs(if was_on { 3 } else { 10 }), || virtual_path(QDC_ALL_PATHS).is_some());
+    let enough = || virtual_paths(QDC_ALL_PATHS).len() >= count;
+    let mut appeared = wait_for(Duration::from_secs(if was_on { 3 } else { 10 }), enough);
     if !appeared {
         // Caught halfway through switching (or just installed): start it again.
         info!("virtual display: starting it again ({})", dev.status());
@@ -561,7 +605,12 @@ pub fn show(w: u32, h: u32, hz: u32, scale_percent: u32) -> Result<String> {
         wait_for(Duration::from_secs(5), || !dev.enabled());
         std::thread::sleep(Duration::from_millis(500));
         dev.set_enabled(true)?;
-        appeared = wait_for(Duration::from_secs(10), || virtual_path(QDC_ALL_PATHS).is_some());
+        appeared = wait_for(Duration::from_secs(10), enough);
+    }
+    if !appeared && count > 1 && virtual_path(QDC_ALL_PATHS).is_some() {
+        // Fewer monitors than asked for: carry on with the main one.
+        warn!("virtual display: only {} of {count} monitors appeared", virtual_paths(QDC_ALL_PATHS).len());
+        appeared = true;
     }
     if !appeared {
         warn!("virtual display: device {}; screens Windows knows: {}", dev.status(), describe_targets());
@@ -569,22 +618,46 @@ pub fn show(w: u32, h: u32, hz: u32, scale_percent: u32) -> Result<String> {
         let _ = dev.set_enabled(false);
         bail!("the virtual monitor did not appear");
     }
-    let path = virtual_path(QDC_ALL_PATHS).context("virtual monitor gone")?;
-    let only_virtual = |paths: &[DISPLAYCONFIG_PATH_INFO]| paths.len() == 1 && is_virtual(&paths[0]);
-    if !query(QDC_ONLY_ACTIVE_PATHS).map(|p| only_virtual(&p)).unwrap_or(false) {
-        activate_only(&path)?;
-        wait_for(Duration::from_secs(3), || query(QDC_ONLY_ACTIVE_PATHS).map(|p| only_virtual(&p)).unwrap_or(false));
+    let all = virtual_paths(QDC_ALL_PATHS);
+    let wanted_paths = &all[..count.min(all.len())];
+    let ids: Vec<u32> = wanted_paths.iter().map(|p| p.targetInfo.id).collect();
+    let only_these = |paths: &[DISPLAYCONFIG_PATH_INFO]| {
+        paths.len() == ids.len() && paths.iter().all(|p| is_virtual(p) && ids.contains(&p.targetInfo.id))
+    };
+    if !query(QDC_ONLY_ACTIVE_PATHS).map(|p| only_these(&p)).unwrap_or(false) {
+        activate_only(wanted_paths)?;
+        wait_for(Duration::from_secs(3), || query(QDC_ONLY_ACTIVE_PATHS).map(|p| only_these(&p)).unwrap_or(false));
     }
-    let active = virtual_path(QDC_ONLY_ACTIVE_PATHS).context("the virtual monitor is not active")?;
-    let name = gdi_name(&active).context("no name for the virtual monitor")?;
+    let active = virtual_paths(QDC_ONLY_ACTIVE_PATHS);
+    let main = active.first().context("the virtual monitor is not active")?;
+    let name = gdi_name(main).context("no name for the virtual monitor")?;
     if !super::display::set_exact(&name, w, h, hz) {
         warn!("virtual display: {w}x{h} not accepted");
     }
-    set_scale(&active, scale_percent);
+    set_scale(main, scale_percent);
+    let mut extra_names = Vec::new();
+    for (e, p) in extras.iter().zip(active.iter().skip(1)) {
+        let Some(n) = gdi_name(p) else { continue };
+        if !super::display::set_exact(&n, e.w, e.h, e.hz) {
+            warn!("virtual display {n}: {}x{} not accepted", e.w, e.h);
+        }
+        set_scale(p, e.scale_percent);
+        extra_names.push(n);
+    }
+    if !extra_names.is_empty() {
+        // The main monitor at 0, 0 holds the taskbar; the others sit where the Mac's screens do.
+        let mut places = vec![(name.clone(), 0, 0)];
+        places.extend(extra_names.iter().zip(extras).map(|(n, e)| (n.clone(), e.x, e.y)));
+        super::display::arrange(&places);
+    }
     let now_hz = super::display::current_hz(&name).unwrap_or(0);
-    info!("virtual display on: {name} at {w}x{h}, {now_hz} Hz, scale {}%", scale_percent.max(100));
+    info!(
+        "virtual display on: {name} at {w}x{h}, {now_hz} Hz, scale {}%{}",
+        scale_percent.max(100),
+        if extra_names.is_empty() { String::new() } else { format!(", and {}", extra_names.join(", ")) }
+    );
     let _ = reg_set(STATE_KEY, "DisplayWorked", &format!("{w}x{h} at {now_hz} Hz"));
-    Ok(name)
+    Ok((name, extra_names))
 }
 
 /// Turns the virtual monitor off; Windows brings the PC's own screens back.

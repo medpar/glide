@@ -10,10 +10,14 @@
 		091142316C88A1C22ADEEDB8 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 869E5840A1264AACB130347E /* Renderer.swift */; };
 		28220CF645817A9A238996D4 /* PCEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D99367445168A75F75269D7 /* PCEditor.swift */; };
 		2FDD0EE060A5927F7C298183 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 955A3FCD006F8CCB2AB0366F /* Sparkle.framework */; };
+		30377495BA4038F6CE60B503 /* MicCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 809E8DF86938A8C4922FB88C /* MicCapture.swift */; };
+		3EC453528C1438BFE736A08D /* CameraCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB023F92A7AF4B9AEEB1DD6E /* CameraCapture.swift */; };
 		4A377B58B1FE9114AD8DC0B2 /* ClipboardSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */; };
 		4CCAD7134C0ABA3FD3E1F3A8 /* SessionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D849397E28FA0142F71556 /* SessionOverlay.swift */; };
+		4F155600084DC935CC062A16 /* WakeOnLAN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 778E9FAC91E4DA9E6D196D8F /* WakeOnLAN.swift */; };
 		4FDF9FF633104BD563D8D345 /* KeyboardMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E906E2DC4360D1A23C9F62C /* KeyboardMapper.swift */; };
 		52C4758841B48B66F4DC7488 /* SSH.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE1BD37BA0804A19299A73C /* SSH.swift */; };
+		5C162239407DEAC3A7B7BB87 /* FilesSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3175588685936D633CA06CD2 /* FilesSession.swift */; };
 		6926A6D41A45DB0E8B092E1B /* SessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB34DECD5C7E8ACF7116774F /* SessionController.swift */; };
 		697BF9847D4B3CE3DC8E0180 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */; };
 		7A82909EC07C00892CCBBE62 /* RemoteSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0446DBB133D5388EC413C5 /* RemoteSession.swift */; };
@@ -24,10 +28,12 @@
 		B035BF7D5D4DE24211C739A6 /* GlideApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EE4AFBF9C090C1B5F66464A /* GlideApp.swift */; };
 		B17B3D2B116DB7BBED1BC80F /* SSHConfigFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57D6E91F9E902F0536C30A73 /* SSHConfigFile.swift */; };
 		B40D75E8EA61EAFC023AA424 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EB830B59C224C6EC80443E /* SettingsView.swift */; };
+		B4E72428716E638463842F45 /* TransferStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = D514067F358D52DF2A1341EB /* TransferStatus.swift */; };
 		BB0E0C45C793F4CA2C411895 /* AudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 866EB0A5AAA6980536220388 /* AudioPlayer.swift */; };
 		C25E05D8F58BDBC9A0112D4F /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 604366C250361D6673865F62 /* Store.swift */; };
 		D6D20FDDD6143F4147AF99D3 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FB1B5CE3407762CC8A6C241 /* SessionView.swift */; };
 		D788AB9493D4F8338C93DAB8 /* Snapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41DA4DDD592068505C8EFD1A /* Snapshots.swift */; };
+		E3FDE83A245E8CED3E1B1121 /* ExtraDisplayWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29D49F2182B835B6EAE59773 /* ExtraDisplayWindow.swift */; };
 		EB06F73A750A65377058C705 /* Sparkle.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 955A3FCD006F8CCB2AB0366F /* Sparkle.framework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		F3AA06356C83157B17EEE210 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6020DD8867FEA5391442DC2C /* Models.swift */; };
 /* End PBXBuildFile section */
@@ -50,6 +56,8 @@
 		02BBA96ED39A779B4F86C68B /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		0DE569314DB384A714A669FD /* ShortcutTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutTap.swift; sourceTree = "<group>"; };
 		22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
+		29D49F2182B835B6EAE59773 /* ExtraDisplayWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtraDisplayWindow.swift; sourceTree = "<group>"; };
+		3175588685936D633CA06CD2 /* FilesSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesSession.swift; sourceTree = "<group>"; };
 		41DA4DDD592068505C8EFD1A /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snapshots.swift; sourceTree = "<group>"; };
 		4D99367445168A75F75269D7 /* PCEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCEditor.swift; sourceTree = "<group>"; };
 		5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -59,6 +67,8 @@
 		5FB1B5CE3407762CC8A6C241 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 		6020DD8867FEA5391442DC2C /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		604366C250361D6673865F62 /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store.swift; sourceTree = "<group>"; };
+		778E9FAC91E4DA9E6D196D8F /* WakeOnLAN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeOnLAN.swift; sourceTree = "<group>"; };
+		809E8DF86938A8C4922FB88C /* MicCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicCapture.swift; sourceTree = "<group>"; };
 		866EB0A5AAA6980536220388 /* AudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayer.swift; sourceTree = "<group>"; };
 		869E5840A1264AACB130347E /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
 		8EE4AFBF9C090C1B5F66464A /* GlideApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlideApp.swift; sourceTree = "<group>"; };
@@ -67,10 +77,12 @@
 		9BE1BD37BA0804A19299A73C /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
 		C0D849397E28FA0142F71556 /* SessionOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionOverlay.swift; sourceTree = "<group>"; };
 		CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
+		D514067F358D52DF2A1341EB /* TransferStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferStatus.swift; sourceTree = "<group>"; };
 		DE0446DBB133D5388EC413C5 /* RemoteSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSession.swift; sourceTree = "<group>"; };
 		E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionInfo.swift; sourceTree = "<group>"; };
 		EB34DECD5C7E8ACF7116774F /* SessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionController.swift; sourceTree = "<group>"; };
 		ED780262C331CCBE70F32EDD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		FB023F92A7AF4B9AEEB1DD6E /* CameraCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCapture.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -101,14 +113,18 @@
 			isa = PBXGroup;
 			children = (
 				866EB0A5AAA6980536220388 /* AudioPlayer.swift */,
+				FB023F92A7AF4B9AEEB1DD6E /* CameraCapture.swift */,
 				22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */,
 				E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */,
+				29D49F2182B835B6EAE59773 /* ExtraDisplayWindow.swift */,
 				5E906E2DC4360D1A23C9F62C /* KeyboardMapper.swift */,
+				809E8DF86938A8C4922FB88C /* MicCapture.swift */,
 				869E5840A1264AACB130347E /* Renderer.swift */,
 				EB34DECD5C7E8ACF7116774F /* SessionController.swift */,
 				C0D849397E28FA0142F71556 /* SessionOverlay.swift */,
 				5FB1B5CE3407762CC8A6C241 /* SessionView.swift */,
 				0DE569314DB384A714A669FD /* ShortcutTap.swift */,
+				D514067F358D52DF2A1341EB /* TransferStatus.swift */,
 				CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */,
 			);
 			path = Session;
@@ -143,11 +159,13 @@
 		A6FFF277C78026800B39C8AF /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				3175588685936D633CA06CD2 /* FilesSession.swift */,
 				6020DD8867FEA5391442DC2C /* Models.swift */,
 				DE0446DBB133D5388EC413C5 /* RemoteSession.swift */,
 				9BE1BD37BA0804A19299A73C /* SSH.swift */,
 				57D6E91F9E902F0536C30A73 /* SSHConfigFile.swift */,
 				604366C250361D6673865F62 /* Store.swift */,
+				778E9FAC91E4DA9E6D196D8F /* WakeOnLAN.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -272,11 +290,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB0E0C45C793F4CA2C411895 /* AudioPlayer.swift in Sources */,
+				3EC453528C1438BFE736A08D /* CameraCapture.swift in Sources */,
 				4A377B58B1FE9114AD8DC0B2 /* ClipboardSync.swift in Sources */,
 				9CEAA3C6049F812937EDD905 /* ConnectionInfo.swift in Sources */,
+				E3FDE83A245E8CED3E1B1121 /* ExtraDisplayWindow.swift in Sources */,
+				5C162239407DEAC3A7B7BB87 /* FilesSession.swift in Sources */,
 				B035BF7D5D4DE24211C739A6 /* GlideApp.swift in Sources */,
 				85919A5F0D4B0FDF37C15540 /* HomeView.swift in Sources */,
 				4FDF9FF633104BD563D8D345 /* KeyboardMapper.swift in Sources */,
+				30377495BA4038F6CE60B503 /* MicCapture.swift in Sources */,
 				F3AA06356C83157B17EEE210 /* Models.swift in Sources */,
 				28220CF645817A9A238996D4 /* PCEditor.swift in Sources */,
 				7A82909EC07C00892CCBBE62 /* RemoteSession.swift in Sources */,
@@ -290,7 +312,9 @@
 				9CEA7822EB73D2EFD1DBB6D4 /* ShortcutTap.swift in Sources */,
 				D788AB9493D4F8338C93DAB8 /* Snapshots.swift in Sources */,
 				C25E05D8F58BDBC9A0112D4F /* Store.swift in Sources */,
+				B4E72428716E638463842F45 /* TransferStatus.swift in Sources */,
 				697BF9847D4B3CE3DC8E0180 /* VideoDecoder.swift in Sources */,
+				4F155600084DC935CC062A16 /* WakeOnLAN.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -431,7 +455,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 10201;
+				CURRENT_PROJECT_VERSION = 10300;
 				ENABLE_HARDENED_RUNTIME = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(SRCROOT)/Vendor",
@@ -442,7 +466,7 @@
 				INFOPLIST_FILE = Glide/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/aarch64-apple-darwin/release";
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide;
 				PRODUCT_NAME = Glide;
@@ -459,7 +483,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 10201;
+				CURRENT_PROJECT_VERSION = 10300;
 				ENABLE_HARDENED_RUNTIME = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(SRCROOT)/Vendor",
@@ -470,7 +494,7 @@
 				INFOPLIST_FILE = Glide/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/aarch64-apple-darwin/release";
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide;
 				PRODUCT_NAME = Glide;

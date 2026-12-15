@@ -7,6 +7,8 @@ pub mod clipboard;
 pub mod control;
 pub mod cursor;
 pub mod desktop;
+pub mod devices;
+pub mod files;
 pub mod display;
 pub mod dpapi;
 pub mod engine;
@@ -155,6 +157,10 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
                 tracing::error!("agent failed: {e:#}");
             }
             r
+        }
+        Some("--camera") => {
+            init_logging("camera", &data_dir().join("logs"));
+            devices::camera_main(args)
         }
         Some("--self-check") => {
             init_logging("selfcheck", &data_dir().join("logs"));

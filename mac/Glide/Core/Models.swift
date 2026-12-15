@@ -24,6 +24,16 @@ struct PC: Codable, Identifiable, Hashable {
     var swapMouseButtons = false
     /// Remote display shown last time.
     var display: UInt32?
+    /// The PC may use this Mac's camera and microphone (Windows App's Redirect: Cameras, Microphone).
+    var redirectCameras = true
+    var redirectMicrophone = true
+    /// One PC screen per Mac display, each in full screen.
+    var useAllMonitors = false
+    /// Mac folders shown on the PC as a drive.
+    var redirectFolders = false
+    var folders: [SharedFolder] = []
+    /// Network adapters that can wake the PC, as it last reported them.
+    var wake: [WakeAdapter] = []
     /// Format of the saved settings; older files get the current defaults.
     var settingsVersion = PC.currentSettings
 
@@ -52,6 +62,7 @@ struct PC: Codable, Identifiable, Hashable {
 extension PC {
     private enum CodingKeys: String, CodingKey {
         case id, hostID, friendlyName, hostName, favorite, pinnedKey, lastConnected, startFullScreen, resolution, clipboard, sound, reconnect, swapMouseButtons, display, settingsVersion
+        case redirectCameras, redirectMicrophone, useAllMonitors, redirectFolders, folders, wake
     }
 
     /// Missing or unknown values fall back to defaults, so a saved list
@@ -72,10 +83,60 @@ extension PC {
         reconnect = (try? c.decode(Bool.self, forKey: .reconnect)) ?? Prefs.autoReconnect
         swapMouseButtons = (try? c.decode(Bool.self, forKey: .swapMouseButtons)) ?? false
         display = try? c.decode(UInt32.self, forKey: .display)
+        redirectCameras = (try? c.decode(Bool.self, forKey: .redirectCameras)) ?? true
+        redirectMicrophone = (try? c.decode(Bool.self, forKey: .redirectMicrophone)) ?? true
+        useAllMonitors = (try? c.decode(Bool.self, forKey: .useAllMonitors)) ?? false
+        redirectFolders = (try? c.decode(Bool.self, forKey: .redirectFolders)) ?? false
+        folders = (try? c.decode([SharedFolder].self, forKey: .folders)) ?? []
+        wake = (try? c.decode([WakeAdapter].self, forKey: .wake)) ?? []
         let version = (try? c.decode(Int.self, forKey: .settingsVersion)) ?? 0
         // Before version 1 "keep" was only the default, never a choice.
         resolution = version >= 1 ? ((try? c.decode(ResolutionMode.self, forKey: .resolution)) ?? .matchMac) : .matchMac
         settingsVersion = PC.currentSettings
+    }
+}
+
+/// A Mac folder the PC sees in its Glide drive.
+struct SharedFolder: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var name: String
+    var path: String
+    var readOnly = false
+
+    init(name: String, path: String, readOnly: Bool = false) {
+        self.name = name
+        self.path = path
+        self.readOnly = readOnly
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, path, readOnly }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decode(String.self, forKey: .name)) ?? URL(fileURLWithPath: path).lastPathComponent
+        readOnly = (try? c.decode(Bool.self, forKey: .readOnly)) ?? false
+    }
+}
+
+/// A network adapter of the PC that can wake it with a magic packet.
+struct WakeAdapter: Codable, Hashable {
+    /// "AA:BB:CC:DD:EE:FF".
+    var mac: String
+    /// "192.168.1.20/24", when known.
+    var ipv4: String?
+    var wired: Bool
+    var armed: Bool
+
+    private enum CodingKeys: String, CodingKey { case mac, ipv4, wired, armed }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mac = try c.decode(String.self, forKey: .mac)
+        ipv4 = try? c.decode(String.self, forKey: .ipv4)
+        wired = (try? c.decode(Bool.self, forKey: .wired)) ?? false
+        armed = (try? c.decode(Bool.self, forKey: .armed)) ?? false
     }
 }
 
@@ -187,6 +248,27 @@ struct ConnectedEvent: Decodable {
     let host: HostInfo
     let host_key: String
     let paired_now: Bool
+}
+
+/// The PC's use of this Mac's microphone and camera.
+struct DevicesEvent: Decodable, Equatable {
+    struct Device: Decodable, Equatable {
+        let state: String
+        let reason: String?
+        var inUse: Bool { state == "in_use" }
+    }
+    struct Format: Decodable, Equatable {
+        let width: Int
+        let height: Int
+        let fps: Int
+    }
+    let mic: Device
+    let camera: Device
+    let camera_format: Format?
+}
+
+struct WakeInfoEvent: Decodable {
+    let adapters: [WakeAdapter]
 }
 
 struct ClipboardEvent: Decodable {

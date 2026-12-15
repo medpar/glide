@@ -42,6 +42,12 @@ pub enum Incoming {
     Msg(Msg),
     Video(VideoHeader, Bytes),
     Audio(AudioHeader, Bytes),
+    /// The Mac's microphone (host side, 1.3.0).
+    Mic(AudioHeader, Bytes),
+    /// The Mac's camera (host side, 1.3.0).
+    Camera(VideoHeader, Bytes),
+    /// A frame of extra display `n` (client side, 1.3.0).
+    DisplayVideo(u8, VideoHeader, Bytes),
     Path(PathKind),
     Closed(String),
 }
@@ -253,20 +259,53 @@ impl Session {
         self.shared.out_video.try_send(Out::Video(wire)).is_ok()
     }
 
+    /// Queue a camera frame (client → host). Returns false when the send
+    /// queue is full; the camera then waits for the next keyframe.
+    pub fn send_camera(&self, h: &VideoHeader, data: &[u8]) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let mut head = Vec::with_capacity(VideoHeader::LEN);
+        h.write(&mut head);
+        let wire = self.shared.sealer.seal(class::CAMERA, &[&head, data]);
+        self.shared.out_video.try_send(Out::Video(wire)).is_ok()
+    }
+
+    /// Queue a frame of extra display `display` (host → client).
+    pub fn send_display_video(&self, display: u8, h: &VideoHeader, data: &[u8]) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let mut head = Vec::with_capacity(1 + VideoHeader::LEN);
+        head.push(display);
+        h.write(&mut head);
+        let wire = self.shared.sealer.seal(class::DISPLAY_VIDEO, &[&head, data]);
+        self.shared.out_video.try_send(Out::Video(wire)).is_ok()
+    }
+
     pub fn send_audio(&self, h: &AudioHeader, data: &[u8]) {
+        self.send_audio_class(class::AUDIO, h, data)
+    }
+
+    /// The Mac's microphone (client → host).
+    pub fn send_mic(&self, h: &AudioHeader, data: &[u8]) {
+        self.send_audio_class(class::MIC, h, data)
+    }
+
+    fn send_audio_class(&self, cls: u8, h: &AudioHeader, data: &[u8]) {
         if self.is_closed() {
             return;
         }
         let mut head = Vec::with_capacity(AudioHeader::LEN);
         h.write(&mut head);
-        let wire = self.shared.sealer.seal(class::AUDIO, &[&head, data]);
+        let wire = self.shared.sealer.seal(cls, &[&head, data]);
         if let Some(d) = self.shared.current_direct() {
             if wire.len() <= d.conn.max_datagram_size().unwrap_or(0) {
                 if d.conn.send_datagram(Bytes::from(wire)).is_ok() {
                     return;
                 }
                 self.shared.drop_direct(&d.conn);
-                let fallback = self.shared.sealer.seal(class::AUDIO, &[&head, data]);
+                let fallback = self.shared.sealer.seal(cls, &[&head, data]);
                 let _ = self.shared.out_small.send(Out::Small { wire: fallback, reliable: false });
                 return;
             }
@@ -395,6 +434,26 @@ impl Shared {
                 if let Ok((h, _)) = AudioHeader::read(&body) {
                     let payload = body.slice(AudioHeader::LEN..);
                     let _ = self.in_tx.send(Incoming::Audio(h, payload));
+                }
+            }
+            class::MIC if self.role == Role::Host => {
+                if let Ok((h, _)) = AudioHeader::read(&body) {
+                    let payload = body.slice(AudioHeader::LEN..);
+                    let _ = self.in_tx.send(Incoming::Mic(h, payload));
+                }
+            }
+            class::CAMERA if self.role == Role::Host => {
+                if let Ok((h, _)) = VideoHeader::read(&body) {
+                    let payload = body.slice(VideoHeader::LEN..);
+                    let _ = self.in_tx.send(Incoming::Camera(h, payload));
+                }
+            }
+            class::DISPLAY_VIDEO if self.role == Role::Client => {
+                if body.len() > 1 {
+                    if let Ok((h, _)) = VideoHeader::read(&body[1..]) {
+                        let payload = body.slice(1 + VideoHeader::LEN..);
+                        let _ = self.in_tx.send(Incoming::DisplayVideo(body[0], h, payload));
+                    }
                 }
             }
             _ => {}

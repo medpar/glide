@@ -158,28 +158,33 @@ impl Host {
 
     async fn run_tunnel(self: Arc<Self>, acc: HostAccepted, service: String) {
         let HostAccepted { session, mut incoming, client } = acc;
-        if service != crate::ssh::SERVICE {
-            session.send(&Msg::TunnelRefused { reason: format!("This PC doesn't offer {service}.") });
-            session.close("Unknown service");
-            return;
-        }
-        let helper = match self.backend.spawn_ssh() {
-            Ok(h) => h,
-            Err(e) => {
-                warn!("ssh for {} refused: {e:#}", client.name);
-                session.send(&Msg::TunnelRefused { reason: format!("{e:#}") });
-                session.close("SSH unavailable");
+        let label = match service.as_str() {
+            crate::ssh::SERVICE => "ssh",
+            glide_core::files::SERVICE if version_at_least(&client.version, FILES_SINCE) => "files",
+            _ => {
+                session.send(&Msg::TunnelRefused { reason: format!("This PC doesn't offer {service}.") });
+                session.close("Unknown service");
                 return;
             }
         };
-        info!("ssh session started with {} ({} {})", client.name, client.os, client.version);
+        let helper = if label == "ssh" { self.backend.spawn_ssh() } else { self.backend.spawn_files() };
+        let helper = match helper {
+            Ok(h) => h,
+            Err(e) => {
+                warn!("{label} for {} refused: {e:#}", client.name);
+                session.send(&Msg::TunnelRefused { reason: format!("{e:#}") });
+                session.close(if label == "ssh" { "SSH unavailable" } else { "Files unavailable" });
+                return;
+            }
+        };
+        info!("{label} session started with {} ({} {})", client.name, client.os, client.version);
         session.send(&Msg::TunnelOpened);
         session.start_direct();
         self.status.send_modify(|s| s.tunnels += 1);
         let seed = crate::ssh::host_key_seed(&self.store.identity());
-        let reason = crate::ssh::tunnel::run(&session, &mut incoming, helper, seed).await;
+        let reason = crate::ssh::tunnel::run(&session, &mut incoming, helper, seed, label).await;
         self.status.send_modify(|s| s.tunnels = s.tunnels.saturating_sub(1));
-        info!("ssh session with {} ended: {reason}", client.name);
+        info!("{label} session with {} ended: {reason}", client.name);
         session.close(&reason);
     }
 
@@ -201,6 +206,21 @@ impl Host {
         let mut start: Option<StartParams> = None;
         let mut stream_cfg: Option<(Option<(u32, u32)>, u32, u8, bool)> = None;
         let client_ten_bit = version_at_least(&client.version, TEN_BIT_SINCE);
+        let client_devices = version_at_least(&client.version, DEVICES_SINCE);
+        if version_at_least(&client.version, WAKE_SINCE) {
+            // What the Mac needs to wake this PC later; looked up off the async threads.
+            let s = session.clone();
+            tokio::task::spawn_blocking(move || {
+                let adapters = crate::wake::adapters();
+                if !adapters.is_empty() {
+                    s.send(&Msg::WakeInfo { adapters });
+                }
+            });
+        }
+        // The Mac's microphone and camera, as last offered; sent again to a reopened engine.
+        let mut offer: Option<(bool, bool)> = None;
+        // Extra Mac screens, sent again to an engine that restarts.
+        let mut extra_displays: Vec<DisplaySpec> = Vec::new();
         let mut reopen_at: Option<tokio::time::Instant> = None;
         let mut direct = false;
         let reason = loop {
@@ -259,6 +279,12 @@ impl Host {
                                     if let Some((resolution, scale_percent, max_fps, full_range)) = stream_cfg {
                                         l.cmd.send(AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range });
                                     }
+                                    if let Some((mic, camera)) = offer {
+                                        l.cmd.send(AgentCmd::OfferDevices { mic, camera });
+                                    }
+                                    if !extra_displays.is_empty() {
+                                        l.cmd.send(AgentCmd::ExtraDisplays(extra_displays.clone()));
+                                    }
                                 }
                                 Some(AgentCmd::Start(p))
                             }
@@ -281,6 +307,19 @@ impl Host {
                             Msg::SetMaxBitrate { kbps } => Some(AgentCmd::SetMaxBitrate(kbps)),
                             Msg::Unlock { secret } => Some(AgentCmd::Unlock(secret)),
                             Msg::SecureAttention => Some(AgentCmd::SecureAttention),
+                            Msg::OfferDevices { mic, camera } => {
+                                info!("Mac offers microphone {mic}, camera {camera}");
+                                offer = Some((mic, camera));
+                                Some(AgentCmd::OfferDevices { mic, camera })
+                            }
+                            Msg::ConfigureExtraDisplays { displays } => {
+                                info!("Mac asks for {} extra display(s)", displays.len());
+                                extra_displays = displays.clone();
+                                Some(AgentCmd::ExtraDisplays(displays))
+                            }
+                            Msg::InputOn { display, event } => Some(AgentCmd::InputOn { display, event }),
+                            Msg::DisplayFrameAck { display, id } => Some(AgentCmd::DisplayAck { display, id }),
+                            Msg::DisplayKeyframe { display } => Some(AgentCmd::DisplayKeyframe(display)),
                             Msg::Bye { reason } => break format!("Client left: {reason}"),
                             _ => None,
                         };
@@ -298,7 +337,17 @@ impl Host {
                         let name = match p { PathKind::Relay => "relay", PathKind::Direct => "direct", PathKind::DirectLan => "lan" };
                         self.status.send_modify(|s| if let Some(ss) = &mut s.session { ss.path = name.into(); });
                     }
-                    Some(Incoming::Video(..)) | Some(Incoming::Audio(..)) => {}
+                    Some(Incoming::Mic(h, data)) => {
+                        if let Some(l) = &link {
+                            l.cmd.send(AgentCmd::Mic { seq: h.seq, data: data.to_vec() });
+                        }
+                    }
+                    Some(Incoming::Camera(h, data)) => {
+                        if let Some(l) = &link {
+                            l.cmd.send(AgentCmd::Camera { key: h.is_keyframe(), data: data.to_vec() });
+                        }
+                    }
+                    Some(Incoming::Video(..)) | Some(Incoming::Audio(..)) | Some(Incoming::DisplayVideo(..)) => {}
                     Some(Incoming::Closed(r)) => break r,
                     None => break "Connection closed".into(),
                 },
@@ -315,6 +364,24 @@ impl Host {
                     Some(AgentEvent::Clipboard(items)) => session.send(&Msg::Clipboard { items }),
                     Some(AgentEvent::HostInfo(h)) => session.send(&Msg::HostInfo(h)),
                     Some(AgentEvent::Stats(s)) => session.send_dgram(&Msg::Stats(s)),
+                    Some(AgentEvent::Devices { mic, camera, camera_format }) => {
+                        if client_devices {
+                            info!("devices: microphone {mic:?}, camera {camera:?} {camera_format:?}");
+                            session.send(&Msg::Devices { mic, camera, camera_format });
+                        }
+                    }
+                    Some(AgentEvent::CameraKeyframe) => {
+                        if client_devices {
+                            session.send(&Msg::CameraKeyframe);
+                        }
+                    }
+                    Some(AgentEvent::DisplayVideo { display, header, data }) => {
+                        if let Ok((h, _)) = VideoHeader::read(&header) {
+                            if !session.send_display_video(display, &h, &data) {
+                                if let Some(l) = &link { l.cmd.send(AgentCmd::DisplayKeyframe(display)); }
+                            }
+                        }
+                    }
                     Some(AgentEvent::Exited(why)) => {
                         warn!("engine exited: {why}");
                         link = None;
@@ -337,6 +404,12 @@ impl Host {
                                     l.cmd.send(AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range });
                                 }
                                 l.cmd.send(AgentCmd::Start(p));
+                                if let Some((mic, camera)) = offer {
+                                    l.cmd.send(AgentCmd::OfferDevices { mic, camera });
+                                }
+                                if !extra_displays.is_empty() {
+                                    l.cmd.send(AgentCmd::ExtraDisplays(extra_displays.clone()));
+                                }
                                 link = Some(l);
                                 session.send(&Msg::HostInfo(self.backend.host_info()));
                             }

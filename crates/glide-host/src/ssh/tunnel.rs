@@ -21,11 +21,12 @@ pub struct Helper {
     pub kill: Box<dyn Fn() + Send + Sync>,
 }
 
-/// Start the SSH server as the user running this process (console hosts and tests).
-pub fn spawn_here() -> Result<Helper> {
+/// Start a helper (`role`: "--ssh-session", "--files-session") as the user
+/// running this process (console hosts and tests).
+pub fn spawn_here(role: &str) -> Result<Helper> {
     use std::process::Stdio;
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
-    cmd.arg("--ssh-session").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg(role).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -59,13 +60,13 @@ pub fn spawn_here() -> Result<Helper> {
 }
 
 /// Run an open tunnel until either side ends it; returns why it ended.
-pub async fn run(session: &Session, incoming: &mut mpsc::UnboundedReceiver<Incoming>, helper: Helper, seed: [u8; 32]) -> String {
+pub async fn run(session: &Session, incoming: &mut mpsc::UnboundedReceiver<Incoming>, helper: Helper, seed: [u8; 32], label: &'static str) -> String {
     let Helper { mut stdin, mut stdout, stderr, kill } = helper;
 
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stderr).lines() {
             match line {
-                Ok(l) if !l.trim().is_empty() => info!("ssh: {}", l.trim_end()),
+                Ok(l) if !l.trim().is_empty() => info!("{label}: {}", l.trim_end()),
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -128,7 +129,7 @@ pub async fn run(session: &Session, incoming: &mut mpsc::UnboundedReceiver<Incom
                 }
                 Some(Incoming::Msg(Msg::TunnelEof)) => in_tx = None,
                 Some(Incoming::Msg(Msg::Ping { t_us })) => session.send_dgram(&Msg::Pong { t_us, host_us: now_us() }),
-                Some(Incoming::Path(p)) => info!("ssh path is now {p:?}"),
+                Some(Incoming::Path(p)) => info!("{label} path is now {p:?}"),
                 Some(Incoming::Closed(r)) => break r,
                 None => break "Connection closed".to_string(),
                 Some(_) => {}
@@ -137,7 +138,7 @@ pub async fn run(session: &Session, incoming: &mut mpsc::UnboundedReceiver<Incom
                 server_done = true;
                 grace.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(20));
             }
-            _ = &mut grace, if server_done => break "The SSH session ended".to_string(),
+            _ = &mut grace, if server_done => break format!("The {label} session ended"),
         }
     };
     drop(in_tx);

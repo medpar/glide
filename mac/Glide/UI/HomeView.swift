@@ -62,6 +62,10 @@ struct HomeView: View {
                             Label("Refresh", systemImage: "arrow.clockwise")
                         }
                         .help("Check which PCs are online")
+                        SettingsLink {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .help("Settings")
                     }
                 }
         }
@@ -214,6 +218,12 @@ struct HomeView: View {
 
     @ViewBuilder private func menu(for pc: PC) -> some View {
         Button("Connect") { connect(pc) }
+        if !pc.wake.isEmpty {
+            Button("Wake") {
+                WakeOnLAN.wake(pc)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20) { store.refreshStatus(of: [pc]) }
+            }
+        }
         Button("Edit…") { editor = EditorRequest(pc: pc, isNew: false) }
         Divider()
         Button(pc.favorite ? "Unpin from Favorites" : "Pin to Favorites") {

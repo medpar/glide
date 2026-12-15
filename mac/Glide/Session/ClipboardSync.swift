@@ -7,6 +7,12 @@ final class ClipboardSync {
     var mode: ClipboardMode
     /// Sends clipboard items straight to the Rust core in binary (main thread).
     var sendItems: (([(kind: UInt32, data: Data)]) -> Void)?
+    /// The PC takes files (its files tunnel is open).
+    var filesAvailable = false
+    /// Copies files onto the PC's clipboard, then calls back to paste.
+    var onPasteFiles: (([URL], @escaping () -> Void) -> Void)?
+    /// Files copied on this Mac, sent to the PC only when pasted there.
+    private var pendingFiles: [URL]?
 
     private let pb: NSPasteboard
     private var lastChange: Int
@@ -66,6 +72,12 @@ final class ClipboardSync {
         if changed {
             poll()
         }
+        if let urls = pendingFiles, let paste = onPasteFiles {
+            // Once there, the files stay on the PC's clipboard for later pastes.
+            pendingFiles = nil
+            paste(urls, proceed)
+            return true
+        }
         if inflightCount != nil {
             var fired = false
             let run = {
@@ -88,10 +100,17 @@ final class ClipboardSync {
         return false
     }
 
+    /// The pasteboard was just written by this session (files from the PC).
+    func noteOwnChange() {
+        lastChange = pb.changeCount
+        pendingFiles = nil
+    }
+
     func poll() {
         let count = pb.changeCount
         guard count != lastChange else { return }
         lastChange = count
+        pendingFiles = nil
         guard mode.sendsLocal, let content = readLocal() else { return }
         switch content {
         case let .items(items):
@@ -136,6 +155,13 @@ final class ClipboardSync {
             items.append((UInt32(kind), data))
         }
 
+        // Files copied in Finder go to the PC when pasted there, except one
+        // picture (such as a saved screenshot), which goes as the picture.
+        if filesAvailable, let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty, pictureFileURL() == nil {
+            pendingFiles = urls
+            return nil
+        }
         // A picture file copied in Finder (such as a saved screenshot) goes
         // across as the picture rather than its filename.
         if let url = pictureFileURL() {

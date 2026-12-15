@@ -20,6 +20,13 @@ pub mod class {
     pub const AUDIO: u8 = 3;
     /// Unreliable control message (`Msg`), e.g. pointer moves and frame acks.
     pub const DGRAM: u8 = 4;
+    /// Client → host, 1.3.0: the Mac's microphone, Opus (`AudioHeader` + payload).
+    pub const MIC: u8 = 5;
+    /// Client → host, 1.3.0: the Mac's camera, H.264 (`VideoHeader` + Annex B).
+    pub const CAMERA: u8 = 6;
+    /// Host → client, 1.3.0: a frame of an extra display: its number (1, 2…),
+    /// then `VideoHeader` + bitstream.
+    pub const DISPLAY_VIDEO: u8 = 7;
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -190,6 +197,51 @@ pub struct HostStats {
     pub height: u32,
 }
 
+/// The PC's virtual microphone or camera (1.3.0).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum DeviceState {
+    /// The PC can't offer it, and why (shown on the Mac).
+    Unavailable(String),
+    /// Ready; no app on the PC is using it.
+    Ready,
+    /// An app on the PC is using it: the Mac should send it.
+    InUse,
+}
+
+/// The picture an app on the PC asked the virtual camera for.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CameraFormat {
+    pub width: u16,
+    pub height: u16,
+    pub fps: u8,
+}
+
+/// A network adapter that can wake the PC with a magic packet (1.3.0).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct WakeAdapter {
+    pub mac: [u8; 6],
+    /// IPv4 address and prefix length, when it has one.
+    pub ipv4: Option<([u8; 4], u8)>,
+    /// Ethernet rather than Wi-Fi (Wi-Fi rarely wakes a PC).
+    pub wired: bool,
+    /// Windows lets this adapter wake the PC.
+    pub armed: bool,
+}
+
+/// One of the Mac's other screens, shown on an extra virtual monitor (1.3.0).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplaySpec {
+    pub width: u32,
+    pub height: u32,
+    /// Windows DPI scale in percent.
+    pub scale_percent: u32,
+    /// Top-left corner in pixels, relative to the main display's top-left.
+    pub x: i32,
+    pub y: i32,
+    /// Refresh rate (60 or 120).
+    pub hz: u32,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairReason {
     /// This Mac has never been paired with the PC.
@@ -273,6 +325,31 @@ pub enum Msg {
         /// Client renders full-range BT.709 YUV (`video_flags::FULL_RANGE`).
         full_range: bool,
     },
+
+    // ---- 1.3.0 and later ----
+    // Send each of these only to a peer whose version is at least the gate
+    // named on it (`HostInfo.version` for the PC, `Hello.version` for the Mac).
+    /// Host → client (`WAKE_SINCE`): adapters that can wake the PC, so the
+    /// Mac can send a magic packet later when the PC is asleep.
+    WakeInfo { adapters: Vec<WakeAdapter> },
+    /// Client → host (`DEVICES_SINCE`): which of the Mac's devices the PC
+    /// may use as its own microphone and camera.
+    OfferDevices { mic: bool, camera: bool },
+    /// Host → client (`DEVICES_SINCE`): the PC's virtual microphone and
+    /// camera, and the picture size an app asked the camera for.
+    Devices { mic: DeviceState, camera: DeviceState, camera_format: Option<CameraFormat> },
+    /// Host → client (`DEVICES_SINCE`): the camera stream needs a keyframe.
+    CameraKeyframe,
+    /// Client → host (`DISPLAYS_SINCE`): show the desktop also on one extra
+    /// virtual monitor per entry (displays 1, 2…), beside the main one.
+    ConfigureExtraDisplays { displays: Vec<DisplaySpec> },
+    /// Client → host (`DISPLAYS_SINCE`): input on extra display `display`,
+    /// with coordinates normalised to that display.
+    InputOn { display: u8, event: InputEvent },
+    /// Client → host (`DISPLAYS_SINCE`): frame `id` of extra display `display` arrived.
+    DisplayFrameAck { display: u8, id: u32 },
+    /// Client → host (`DISPLAYS_SINCE`): extra display `display` needs a keyframe.
+    DisplayKeyframe { display: u8 },
 }
 
 impl Msg {
@@ -415,6 +492,27 @@ mod tests {
             full_range: true,
         };
         assert_eq!(Msg::decode(&c.encode()).unwrap(), c);
+    }
+
+    /// Postcard writes a variant's position, not its name: moving or removing
+    /// a variant would make every older peer read the wrong message.
+    #[test]
+    fn variants_keep_their_place_on_the_wire() {
+        assert_eq!(Msg::RequestKeyframe.encode(), vec![12]);
+        assert_eq!(Msg::FrameAck { id: 5 }.encode(), vec![18, 5]);
+        assert_eq!(Msg::SecureAttention.encode(), vec![21]);
+        assert_eq!(Msg::DirectReady.encode(), vec![26]);
+        assert_eq!(Msg::TunnelEof.encode(), vec![32]);
+        assert_eq!(Msg::ConfigureStream { resolution: None, scale_percent: 0, max_fps: 0, full_range: false }.encode()[0], 33);
+        assert_eq!(Msg::WakeInfo { adapters: vec![] }.encode(), vec![34, 0]);
+        assert_eq!(Msg::OfferDevices { mic: true, camera: false }.encode(), vec![35, 1, 0]);
+        assert_eq!(Msg::Devices { mic: DeviceState::Ready, camera: DeviceState::InUse, camera_format: None }.encode(), vec![36, 1, 2, 0]);
+        assert_eq!(Msg::CameraKeyframe.encode(), vec![37]);
+        assert_eq!(Msg::ConfigureExtraDisplays { displays: vec![] }.encode(), vec![38, 0]);
+        assert_eq!(Msg::InputOn { display: 1, event: InputEvent::ReleaseAll }.encode(), vec![39, 1, 5]);
+        assert_eq!(Msg::DisplayFrameAck { display: 1, id: 2 }.encode(), vec![40, 1, 2]);
+        assert_eq!(Msg::DisplayKeyframe { display: 2 }.encode(), vec![41, 2]);
+        assert_eq!(Msg::Input(InputEvent::Wheel { dx: 0, dy: 1 }).encode(), vec![15, 2, 0, 2]);
     }
 
     #[test]

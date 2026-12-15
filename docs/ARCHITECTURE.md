@@ -117,6 +117,29 @@ system proxy settings, proxy authentication and the Windows certificate store.
   Accessibility access, asked for once; it runs on its own thread, only while the
   session window is in front.
 * The remote cursor's shape is shown as the Mac's own cursor, so pointing never lags.
+* Trackpad scrolling sends its exact deltas (about 40 points of travel per notch)
+  rather than whole notches. Pinching sends Ctrl+wheel, one notch per 8 % of zoom,
+  and a three-finger swipe sends Win+Tab (up or down) or Ctrl+Win+arrow (left or
+  right). Both can be turned off in Settings › Trackpad.
+
+## Several monitors
+
+With **Use all monitors** and more than one screen, the main window goes full
+screen, and the Mac opens one more window per other screen (up to three), each full
+screen in its own Space. It sends `ConfigureExtraDisplays` with each screen's pixel
+size, DPI scale, refresh rate and place beside the main one, and again whenever the
+screens change.
+
+* The Virtual Display Driver runs as many monitors as asked (`<count>` in its
+  settings); the main one becomes the primary display at 0, 0 and the others sit
+  where the Mac's screens are. Each extra monitor has its own capture and encoder
+  thread (8-bit, at most 60 fps, up to four frames unacknowledged), and its frames
+  travel as `DISPLAY_VIDEO` packets that start with the display's number.
+* Pointer input on an extra window is `InputOn { display, … }`, placed on that
+  monitor; keys and the wheel go where the PC's focus and pointer are, as usual.
+  The pointer's shape comes from the monitor it is on.
+* Closing an extra window drops that monitor. Extra monitors only exist on the
+  virtual display, so they need **Update the session resolution on resize**.
 
 ## Diagnostics
 
@@ -157,6 +180,57 @@ system proxy settings, proxy authentication and the Windows certificate store.
 * Sound: WASAPI loopback of the PC's default output, 48 kHz stereo, Opus in 10 ms
   packets (a pure-Rust libopus build), a 30–120 ms jitter buffer on the Mac and
   `AVAudioEngine` for output.
+
+## The Mac's microphone and camera
+
+The Mac sends `OfferDevices` after connecting. The agent answers with `Devices`,
+the state of the PC's end of each (unavailable, with a reason; ready; or in use),
+and the Mac switches its microphone or camera on only while it is in use, so the
+privacy lights mean what they say and AirPods keep their better sound until a call
+starts.
+
+* Microphone: Windows has no signed driver Glide could ship, so the Mac's
+  microphone (48 kHz, one channel of Opus voice with in-band FEC, in 10 ms
+  packets) is played into a virtual audio cable on the PC (VB-CABLE or Virtual
+  Audio Cable). Glide makes the cable's recording end the default microphone
+  while the Mac is connected and gives the old default back afterwards. "In use"
+  means an app is recording from the cable.
+* Camera: "Glide Camera" is a Windows 11 virtual camera (`MFCreateVirtualCamera`).
+  Its media source (`crates/glide-camera`, a COM DLL that glide.exe carries and
+  registers) runs in Frame Server and reads pictures from shared memory, or shows
+  black while the Mac sends nothing. The Mac encodes its camera with VideoToolbox
+  (H.264 Constrained Baseline, a keyframe every 2 s or when asked) at the size the
+  PC's app opened the camera with; the agent decodes it with OpenH264 into NV12.
+
+## Files
+
+Files use a tunnel of their own (`OpenTunnel { service: "files" }`), so a large copy
+never holds up the picture. The service starts `glide.exe --files-session` as the
+signed-in user, and the two ends exchange length-prefixed `FileMsg` frames in
+256 KiB pieces, with up to 8 MiB unacknowledged.
+
+* Dropping files on the session window sends them to the folder of the Explorer
+  window under the pointer (the visible tab), to the Desktop when the pointer is
+  on it, and otherwise to Downloads. Names that are taken get " (2)" and so on.
+* Copied files: on the Mac, ⌘V in the session first copies the Mac's clipboard
+  files to the PC (`%LOCALAPPDATA%\Glide\Pasted`, cleared after a day), puts them on
+  the PC's clipboard as `CF_HDROP`, then pastes. Files copied on the PC are
+  announced to the Mac, which fetches them (up to 2 GB) when Glide goes to the
+  background, so they are on the Mac's clipboard by the time you paste.
+* Mac folders: the files helper runs a WebDAV server on 127.0.0.1 and maps it with
+  `net use` to a free drive letter from Z: down, named after the Mac. Every request
+  becomes a `Drive` operation that the Mac answers from the chosen folders (read-only
+  ones refuse writes; nothing outside them can be reached). The service sets
+  WebClient's file size limit to 4 GB and starts it.
+
+## Wake on LAN
+
+The PC sends `WakeInfo` after connecting: the MAC and IPv4 address of each wired
+and Wi-Fi adapter, and whether Windows lets it wake the PC. The Mac keeps them with
+the PC. **Wake** in the PC's menu, and **Wake and Connect** when the PC is offline,
+send magic packets (UDP 9 and 7) to each subnet's broadcast address and to
+255.255.255.255, then keep trying to connect for two minutes. It works when the Mac
+is on the PC's network and the PC's firmware allows it.
 
 ## SSH
 
@@ -209,6 +283,7 @@ secrets and checks that both apps and the update feed have it before publishing.
 | `crates/glide-core` | protocol, crypto, relay client, sessions, QUIC, audio codec |
 | `crates/glide-client` | client library with a C API (`include/glide.h`) and `glide-cli` |
 | `crates/glide-host` | Windows host; also a synthetic test host on any OS |
+| `crates/glide-camera` | Glide Camera, the virtual camera's media source (a Windows DLL) |
 | `crates/glide-tools` | `glide-release`: signing keys and update manifests |
 | `mac/` | Mac app (XcodeGen project) |
 | `server/` | Cloudflare Worker: relay, download page, update files |
