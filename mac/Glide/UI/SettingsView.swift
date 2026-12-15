@@ -75,7 +75,7 @@ private struct NoInitialFocus: NSViewRepresentable {
     }
 }
 
-private struct KeyboardSettings: View {
+struct KeyboardSettings: View {
     @State private var mode = Prefs.keyboardMode
     @State private var accessibility = ShortcutTap.allowed
 

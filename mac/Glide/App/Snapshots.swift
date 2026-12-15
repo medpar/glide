@@ -97,6 +97,7 @@ enum Snapshots {
             shoot(PCEditor(pc: work, isNew: false, tab: 1), size: CGSize(width: 500, height: 330), look: look, name: "editor-display-\(name)", dir: dir)
             shoot(PCEditor(pc: work, isNew: false, tab: 2), size: CGSize(width: 500, height: 330), look: look, name: "editor-devices-\(name)", dir: dir)
             shoot(SettingsView(updater: nil), size: CGSize(width: 520, height: 400), look: look, name: "settings-\(name)", dir: dir)
+            shoot(KeyboardSettings(), size: CGSize(width: 520, height: 470), look: look, name: "settings-keyboard-\(name)", dir: dir)
             shoot(ConnectionInfoView(stats: sampleStats(), pcName: "Work laptop"), size: CGSize(width: 340, height: 440), look: look, name: "info-\(name)", dir: dir)
         }
         let states: [(String, SessionOverlayModel.Phase, Bool)] = [
