@@ -966,7 +966,7 @@ fn camera_check() -> Result<String> {
                         } else {
                             String::new()
                         };
-                        if name == CAMERA_NAME && matched.is_none() {
+                        if name.starts_with(CAMERA_NAME) && matched.is_none() {
                             matched = Some(act.clone());
                         }
                         names.push(name);
