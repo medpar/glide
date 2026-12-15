@@ -53,11 +53,8 @@ connections: no open ports, no VPN, no RDP.
 
 ```mermaid
 flowchart LR
-    mac["Mac<br>Glide.app"]
-    relay["Relay<br>Cloudflare Worker"]
-    pc["Windows PC<br>glide.exe service"]
-    mac -- "WebSocket, port 443" --> relay
-    pc -- "WebSocket, port 443" --> relay
+    mac["Mac<br>Glide.app"] <-- "WebSocket, port 443" --> relay["Relay<br>Cloudflare Worker"]
+    relay <-- "WebSocket, port 443" --> pc["Windows PC<br>glide.exe service"]
     mac <-. "direct QUIC when possible" .-> pc
 ```
 
