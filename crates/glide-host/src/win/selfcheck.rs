@@ -76,6 +76,7 @@ fn send(host: &Host, probe: &Value) -> Result<usize> {
         "signing": signing(),
         "power": super::power::health(),
         "virtual_display": super::vdisplay::health(),
+        "virtual_audio": super::vaudio::health(),
         "auto_update": cfg.auto_update,
         "update": super::update::state(),
         "probe": probe,
@@ -368,9 +369,13 @@ fn log_lines() -> Vec<String> {
 }
 
 fn keep(line: &str) -> Option<String> {
-    const WANTED: [&str; 18] = [
+    const WANTED: [&str; 22] = [
         "virtual display",
         "virtual monitor",
+        "virtual audio",
+        "microphone:",
+        "camera:",
+        "Glide Camera",
         "capturing ",
         "encoder",
         "GPU conversion",

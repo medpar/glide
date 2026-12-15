@@ -79,6 +79,14 @@ fn run_service() -> Result<()> {
             Ok(()) => tracing::info!("virtual display ready"),
             Err(e) => tracing::warn!("virtual display unavailable: {e:#}"),
         }
+        // Built-in virtual microphone cable (Microsoft-attestation-signed).
+        match super::vaudio::install() {
+            Ok(true) => tracing::info!("virtual audio ready"),
+            Ok(false) => tracing::info!("virtual audio skipped on this OS/architecture"),
+            Err(e) => tracing::warn!("virtual audio unavailable: {e:#}"),
+        }
+        // Pre-register Glide Camera so Teams sees it before the first session.
+        super::devices::prewarm_camera();
     })?;
 
     let _ = stop_rx.recv();

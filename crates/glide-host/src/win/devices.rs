@@ -1,10 +1,11 @@
 //! The Mac's microphone and camera on Windows (1.3.0). Runs in the agent.
 //!
-//! Microphone: Windows has no signed driver Glide could ship to add a
-//! microphone, so the Mac's microphone is played into a virtual audio cable
-//! installed on the PC (VB-CABLE, or Virtual Audio Cable). Apps record from
-//! the cable's other end, which Glide makes the default microphone while the
-//! Mac is connected, and gives back afterwards.
+//! Microphone: Glide bundles a Microsoft-attestation-signed virtual audio
+//! cable (UnitraMic, MIT licence; see win/vaudio.rs) and also supports
+//! VB-CABLE or Virtual Audio Cable when already installed. The Mac's
+//! microphone is played into the cable's render end and apps record from its
+//! capture end, which Glide makes the default microphone while the Mac is
+//! connected, and gives back afterwards.
 //!
 //! Camera: a Windows 11 virtual camera, "Glide Camera", whose media source
 //! (crates/glide-camera) runs in Frame Server. glide.exe carries that DLL and
@@ -14,7 +15,9 @@
 //!
 //! The Mac only switches its microphone and camera on while an app on the
 //! PC uses them, so its privacy lights mean what they say, and AirPods keep
-//! their better sound until a call starts.
+//! their better sound until a call starts. A short hold-over window keeps
+//! devices awake across brief transitions (like Teams moving from a meeting
+//! lobby into the call) so AirPods never bounce Bluetooth profiles mid-join.
 
 use super::engine::Emit;
 use super::pipe::SecurityAttrs;
@@ -109,22 +112,32 @@ fn manager(rx: Receiver<DevCmd>, emit: Emit) {
     let mut mic: Option<MicOut> = None;
     let mut mic_state = not_offered();
     let mut mic_retry_at: Option<Instant> = None;
+    let mut mic_retry_delay = Duration::from_millis(500);
+    let mut mic_active_until: Option<Instant> = None;
     let mut camera: Option<CameraOut> = None;
     let mut camera_state = not_offered();
+    let mut camera_active_until: Option<Instant> = None;
+    let mut last_camera_format: Option<CameraFormat> = None;
     let mut setup: Option<Receiver<Result<(), String>>> = None;
     let mut reported: Option<Report> = None;
-    let mut tick = Instant::now() - Duration::from_secs(1);
+    let mut mic_tick = Instant::now() - Duration::from_secs(1);
+    let mut cam_tick = Instant::now() - Duration::from_secs(1);
     let mut camera_was_used = false;
+    // Keep mic & camera active briefly across app transitions (e.g. Teams
+    // lobby → live call) so AirPods don't bounce HFP ↔ A2DP mid-join.
+    const HOLD_GRACE: Duration = Duration::from_secs(3);
     loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(DevCmd::Offer { mic: m, camera: c }) => {
                 if m && !offered.0 {
                     mic_retry_at = Some(Instant::now());
+                    mic_retry_delay = Duration::from_millis(500);
                 } else if !m && offered.0 {
                     mic = None;
                     restore_defaults();
                     mic_state = not_offered();
                     mic_retry_at = None;
+                    mic_active_until = None;
                 }
                 if c && !offered.1 {
                     camera_state = DeviceState::Unavailable("Setting up Glide Camera…".into());
@@ -133,9 +146,12 @@ fn manager(rx: Receiver<DevCmd>, emit: Emit) {
                     camera = None;
                     setup = None;
                     camera_state = not_offered();
+                    camera_active_until = None;
+                    last_camera_format = None;
                 }
                 offered = (m, c);
-                tick = Instant::now() - Duration::from_secs(1);
+                mic_tick = Instant::now() - Duration::from_secs(1);
+                cam_tick = Instant::now() - Duration::from_secs(1);
             }
             Ok(DevCmd::Mic { seq, data }) => {
                 if let Some(m) = &mic {
@@ -179,60 +195,90 @@ fn manager(rx: Receiver<DevCmd>, emit: Emit) {
                     camera_state = DeviceState::Unavailable(e);
                 }
             }
+            cam_tick = Instant::now() - Duration::from_secs(1);
         }
-        if tick.elapsed() < Duration::from_millis(400) {
+        let now = Instant::now();
+        let check_mic = mic_tick.elapsed() >= Duration::from_millis(120);
+        let check_cam = cam_tick.elapsed() >= Duration::from_millis(50);
+        if !check_mic && !check_cam {
             continue;
         }
-        tick = Instant::now();
         // Microphone: (re)start while offered; report whether an app records.
-        if offered.0 {
-            if mic.as_ref().is_some_and(|m| m.ended.load(Ordering::Relaxed)) {
-                mic = None;
-                mic_retry_at = Some(Instant::now() + Duration::from_secs(3));
-            }
-            if mic.is_none() && mic_retry_at.is_some_and(|t| Instant::now() >= t) {
-                mic_retry_at = Some(Instant::now() + Duration::from_secs(5));
-                match MicOut::start() {
-                    Ok(m) => {
-                        mic = Some(m);
-                        mic_retry_at = None;
-                    }
-                    Err(e) => {
-                        let msg = format!("{e:#}");
-                        if DeviceState::Unavailable(msg.clone()) != mic_state {
-                            warn!("microphone: {msg}");
+        if check_mic {
+            mic_tick = now;
+            if offered.0 {
+                if mic.as_ref().is_some_and(|m| m.ended.load(Ordering::Relaxed)) {
+                    mic = None;
+                    mic_retry_at = Some(now + mic_retry_delay);
+                    mic_retry_delay = (mic_retry_delay * 2).min(Duration::from_secs(5));
+                }
+                if mic.is_none() && mic_retry_at.is_some_and(|t| now >= t) {
+                    mic_retry_at = Some(now + mic_retry_delay);
+                    mic_retry_delay = (mic_retry_delay * 2).min(Duration::from_secs(5));
+                    match MicOut::start() {
+                        Ok(m) => {
+                            mic = Some(m);
+                            mic_retry_at = None;
+                            mic_retry_delay = Duration::from_millis(500);
                         }
-                        mic_state = DeviceState::Unavailable(msg);
+                        Err(e) => {
+                            let msg = format!("{e:#}");
+                            if DeviceState::Unavailable(msg.clone()) != mic_state {
+                                warn!("microphone: {msg}");
+                            }
+                            mic_state = DeviceState::Unavailable(msg);
+                        }
                     }
                 }
-            }
-            if let Some(m) = &mic {
-                mic_state = if capture_in_use(&m.cable.capture_id) { DeviceState::InUse } else { DeviceState::Ready };
+                if let Some(m) = &mic {
+                    if capture_in_use(&m.cable.capture_id) {
+                        mic_active_until = Some(now + HOLD_GRACE);
+                        mic_state = DeviceState::InUse;
+                    } else if mic_active_until.is_some_and(|u| now < u) {
+                        mic_state = DeviceState::InUse;
+                    } else {
+                        mic_active_until = None;
+                        mic_state = DeviceState::Ready;
+                    }
+                }
             }
         }
         // Camera: report whether an app takes pictures, and at what size.
-        let mut camera_format = None;
-        if let Some(c) = &camera {
-            match c.ring.ring.demand(unsafe { GetTickCount64() }) {
-                Some((w, h, fps)) => {
-                    camera_state = DeviceState::InUse;
-                    camera_format = Some(CameraFormat {
-                        width: w.min(u16::MAX as u32) as u16,
-                        height: h.min(u16::MAX as u32) as u16,
-                        fps: fps.clamp(1, 60) as u8,
-                    });
-                    if !camera_was_used {
-                        emit(AgentEvent::CameraKeyframe);
+        if check_cam {
+            cam_tick = now;
+            if let Some(c) = &camera {
+                match c.ring.ring.demand(unsafe { GetTickCount64() }) {
+                    Some((w, h, fps)) => {
+                        let fmt = CameraFormat {
+                            width: w.min(u16::MAX as u32) as u16,
+                            height: h.min(u16::MAX as u32) as u16,
+                            fps: fps.clamp(1, 60) as u8,
+                        };
+                        camera_state = DeviceState::InUse;
+                        last_camera_format = Some(fmt);
+                        camera_active_until = Some(now + HOLD_GRACE);
+                        if !camera_was_used {
+                            emit(AgentEvent::CameraKeyframe);
+                        }
+                        camera_was_used = true;
                     }
-                    camera_was_used = true;
-                }
-                None => {
-                    camera_state = DeviceState::Ready;
-                    camera_was_used = false;
+                    None if camera_active_until.is_some_and(|u| now < u) => {
+                        camera_state = DeviceState::InUse;
+                    }
+                    None => {
+                        camera_state = DeviceState::Ready;
+                        camera_active_until = None;
+                        last_camera_format = None;
+                        camera_was_used = false;
+                    }
                 }
             }
         }
-        let report = Report { mic: mic_state.clone(), camera: camera_state.clone(), camera_format };
+        let camera_format = if camera_state == DeviceState::InUse { last_camera_format } else { None };
+        // Don't emit a transient "Setting up…" Unavailable state while camera
+        // registration is still running (otherwise the Mac shows an error alert).
+        let report_camera = if setup.is_some() { DeviceState::Ready } else { camera_state.clone() };
+        let report = Report { mic: mic_state.clone(), camera: report_camera, camera_format };
         if reported.as_ref() != Some(&report) {
             info!("devices: microphone {:?}, camera {:?} {:?}", report.mic, report.camera, report.camera_format);
             emit(AgentEvent::Devices { mic: report.mic.clone(), camera: report.camera.clone(), camera_format: report.camera_format });
@@ -265,7 +311,7 @@ unsafe fn id_of(device: &IMMDevice) -> String {
     }
 }
 
-unsafe fn name_of(device: &IMMDevice) -> String {
+pub(super) unsafe fn name_of(device: &IMMDevice) -> String {
     unsafe {
         let Ok(store) = device.OpenPropertyStore(STGM_READ) else { return String::new() };
         let Ok(value) = store.GetValue(&PKEY_Device_FriendlyName) else { return String::new() };
@@ -274,7 +320,7 @@ unsafe fn name_of(device: &IMMDevice) -> String {
 }
 
 /// Active endpoints of one direction: (id, name).
-unsafe fn endpoints(devices: &IMMDeviceEnumerator, flow: EDataFlow) -> Vec<(String, String)> {
+pub(super) unsafe fn endpoints(devices: &IMMDeviceEnumerator, flow: EDataFlow) -> Vec<(String, String)> {
     let mut out = Vec::new();
     unsafe {
         let Ok(list) = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { return out };
@@ -287,17 +333,30 @@ unsafe fn endpoints(devices: &IMMDeviceEnumerator, flow: EDataFlow) -> Vec<(Stri
     out
 }
 
-/// The installed cable, VB-CABLE first.
+/// Whether a render endpoint belongs to a virtual microphone cable (must never
+/// be used as the PC's default speaker or captured by WASAPI loopback).
+pub(super) fn is_cable_render(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("unitra")
+        || (lower.contains("cable") && lower.contains("input"))
+        || lower.contains("virtual audio cable")
+}
+
+/// The installed virtual audio cable: VB-CABLE first if explicitly installed,
+/// otherwise Glide's bundled Unitra cable, otherwise Virtual Audio Cable.
 fn find_cable(render: &[(String, String)], capture: &[(String, String)]) -> Option<Cable> {
     let find = |name: &str| capture.iter().find(|(_, n)| n.eq_ignore_ascii_case(name));
     let mut found: Vec<(u8, Cable)> = Vec::new();
     for (rid, rname) in render {
+        let rlow = rname.to_ascii_lowercase();
         let pair = if rname.contains("CABLE") && rname.contains("Input") {
             find(&rname.replacen("Input", "Output", 1)).map(|c| (0, c))
+        } else if rlow.contains("unitra") {
+            // Windows names the endpoints "Speakers (Unitra Virtual Audio Cable)"
+            // and "Microphone Array (Unitra Virtual Audio Cable)" (or "Unitra Speaker" / "Unitra Microphone").
+            capture.iter().find(|(_, n)| n.to_ascii_lowercase().contains("unitra")).map(|c| (1, c))
         } else if rname.contains("Virtual Audio Cable") {
-            find(rname).map(|c| (1, c))
-        } else if rname.contains("Unitra Speaker") {
-            capture.iter().find(|(_, n)| n.contains("Unitra Microphone")).map(|c| (2, c))
+            find(rname).map(|c| (2, c))
         } else {
             None
         };
@@ -309,7 +368,7 @@ fn find_cable(render: &[(String, String)], capture: &[(String, String)]) -> Opti
     found.into_iter().next().map(|(_, c)| c)
 }
 
-const NO_CABLE: &str = "To use the Mac's microphone, install VB-CABLE (vb-audio.com/Cable) on this PC";
+const NO_CABLE: &str = "The virtual microphone driver couldn't be installed on this PC (you can also install VB-CABLE from vb-audio.com/Cable)";
 
 struct MicOut {
     tx: SyncSender<(u32, Vec<u8>)>,
@@ -321,8 +380,36 @@ struct MicOut {
 impl MicOut {
     fn start() -> Result<MicOut> {
         let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-        let (render, capture) = unsafe { (endpoints(&devices, eRender), endpoints(&devices, eCapture)) };
-        let cable = find_cable(&render, &capture).ok_or_else(|| anyhow!(NO_CABLE))?;
+        let (mut render, mut capture) = unsafe { (endpoints(&devices, eRender), endpoints(&devices, eCapture)) };
+        let cable = match find_cable(&render, &capture) {
+            Some(c) => c,
+            None => {
+                // Install Glide's bundled Microsoft-signed virtual audio cable on demand.
+                match super::vaudio::install() {
+                    Ok(true) => {
+                        let deadline = Instant::now() + Duration::from_secs(4);
+                        loop {
+                            unsafe {
+                                render = endpoints(&devices, eRender);
+                                capture = endpoints(&devices, eCapture);
+                            }
+                            if let Some(c) = find_cable(&render, &capture) {
+                                break c;
+                            }
+                            if Instant::now() >= deadline {
+                                bail!(NO_CABLE);
+                            }
+                            std::thread::sleep(Duration::from_millis(150));
+                        }
+                    }
+                    Ok(false) => bail!(NO_CABLE),
+                    Err(e) => {
+                        warn!("virtual audio install: {e:#}");
+                        bail!(NO_CABLE);
+                    }
+                }
+            }
+        };
         info!("microphone: playing the Mac's microphone into {}", cable.name);
         make_default_microphone(&devices, &cable, &render);
         let (tx, rx) = sync_channel::<(u32, Vec<u8>)>(64);
@@ -360,7 +447,6 @@ unsafe fn play(render_id: &str, rx: &Receiver<(u32, Vec<u8>)>, stop: &AtomicBool
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = devices.GetDevice(&HSTRING::from(render_id))?;
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let format = WAVEFORMATEX {
             wFormatTag: 3,
             nChannels: CHANNELS as u16,
@@ -370,21 +456,26 @@ unsafe fn play(render_id: &str, rx: &Receiver<(u32, Vec<u8>)>, stop: &AtomicBool
             wBitsPerSample: 32,
             cbSize: 0,
         };
-        client
-            .Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                400_000, // 40 ms
-                0,
-                &format,
-                None,
-            )
-            .context("open the cable")?;
+        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        let mut client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        // 20 ms shared-mode buffer halves WASAPI output latency vs 40 ms; fall
+        // back to 40 ms if a third-party cable requires a larger buffer.
+        if client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &format, None).is_err() {
+            client = device.Activate(CLSCTX_ALL, None)?;
+            client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400_000, 0, &format, None)
+                .context("open the cable")?;
+        }
         let event = CreateEventW(None, false, false, PCWSTR::null())?;
         let _event = Handle(event);
         client.SetEventHandle(event)?;
         let render: IAudioRenderClient = client.GetService()?;
         let frames = client.GetBufferSize()? as usize;
+        // Pre-fill initial buffer with silence before Start() (WASAPI requirement).
+        if let Ok(init_buf) = render.GetBuffer(frames as u32) {
+            std::ptr::write_bytes(init_buf, 0, frames * 8);
+            let _ = render.ReleaseBuffer(frames as u32, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+        }
         let mut dec = Decoder::new().ok_or_else(|| anyhow!("no Opus decoder"))?;
         let mut jitter = JitterBuffer::new();
         let mut pcm = Vec::with_capacity(4096);
@@ -396,13 +487,19 @@ unsafe fn play(render_id: &str, rx: &Receiver<(u32, Vec<u8>)>, stop: &AtomicBool
             if stop.load(Ordering::Relaxed) {
                 break Ok(());
             }
-            let _ = WaitForSingleObject(event, 50);
+            let _ = WaitForSingleObject(event, 20);
             while let Ok((seq, data)) = rx.try_recv() {
                 pcm.clear();
                 if dec.decode(seq, &data, &mut pcm) {
-                    jitter.push(&pcm);
+                    if !pcm.is_empty() {
+                        jitter.push(&pcm);
+                    }
                     packets += 1;
                 }
+            }
+            pcm.clear();
+            if dec.flush_overdue(&mut pcm) && !pcm.is_empty() {
+                jitter.push(&pcm);
             }
             let padding = match client.GetCurrentPadding() {
                 Ok(p) => p as usize,
@@ -427,7 +524,13 @@ unsafe fn play(render_id: &str, rx: &Receiver<(u32, Vec<u8>)>, stop: &AtomicBool
             }
             if logged.elapsed() > Duration::from_secs(60) && packets > 0 {
                 logged = Instant::now();
-                info!("microphone: {packets} packets, {} underruns, {:.0} ms buffered", jitter.underruns, jitter.buffered_ms());
+                info!(
+                    "microphone: {packets} packets, {} underruns, {} reordered, {} concealed, {:.0} ms buffered",
+                    jitter.underruns,
+                    dec.reordered,
+                    dec.concealed,
+                    jitter.buffered_ms()
+                );
             }
         };
         let _ = client.Stop();
@@ -468,7 +571,7 @@ fn capture_in_use(capture_id: &str) -> bool {
 const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
 
-fn set_default(id: &str, roles: &[ERole]) -> Result<()> {
+pub(super) fn set_default(id: &str, roles: &[ERole]) -> Result<()> {
     unsafe {
         let unknown: IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL)?;
         let mut raw: *mut c_void = std::ptr::null_mut();
@@ -497,18 +600,30 @@ fn saved_defaults_path() -> PathBuf {
     super::data_dir().join("microphone-defaults.txt")
 }
 
-fn default_id(devices: &IMMDeviceEnumerator, flow: EDataFlow, role: ERole) -> Option<String> {
+pub(super) fn default_id(devices: &IMMDeviceEnumerator, flow: EDataFlow, role: ERole) -> Option<String> {
     unsafe { devices.GetDefaultAudioEndpoint(flow, role).ok().map(|d| id_of(&d)) }
 }
 
 /// Makes the cable the default microphone, remembering the PC's own, and
-/// keeps the cable from being the default speaker (its sound would go into
-/// the call instead of to the Mac).
+/// keeps the cable from being the default speaker (for either console or
+/// communications — otherwise Teams' audio would loop back into the call!).
 fn make_default_microphone(devices: &IMMDeviceEnumerator, cable: &Cable, render: &[(String, String)]) {
-    if default_id(devices, eRender, eConsole).as_deref() == Some(&cable.render_id) {
-        if let Some((id, name)) = render.iter().find(|(id, _)| *id != cable.render_id) {
-            info!("microphone: {name} is the default speaker again, not the cable");
-            let _ = set_default(id, &[eConsole, eMultimedia, eCommunications]);
+    let real_speaker = render.iter().find(|(id, name)| *id != cable.render_id && !is_cable_render(name));
+    let name_of_id = |id: Option<&str>| -> Option<&str> {
+        let id = id?;
+        render.iter().find(|(i, _)| i == id).map(|(_, n)| n.as_str())
+    };
+    for (role, roles) in [
+        (eConsole, &[eConsole, eMultimedia][..]),
+        (eCommunications, &[eCommunications][..]),
+    ] {
+        let cur = default_id(devices, eRender, role);
+        let is_cable = cur.as_deref() == Some(&cable.render_id) || name_of_id(cur.as_deref()).is_some_and(is_cable_render);
+        if is_cable {
+            if let Some((id, name)) = real_speaker {
+                info!("microphone: {name} is the default speaker again, not the cable");
+                let _ = set_default(id, roles);
+            }
         }
     }
     let console = default_id(devices, eCapture, eConsole);
@@ -581,6 +696,7 @@ impl SharedRing {
 
 impl Drop for SharedRing {
     fn drop(&mut self) {
+        self.ring.mark_writer_stopped();
         unsafe {
             let _ = UnmapViewOfFile(self.view);
             let _ = CloseHandle(self.handle);
@@ -638,6 +754,18 @@ fn decode_loop(rx: Receiver<(bool, Vec<u8>)>, ring: Arc<SharedRing>, skip: Arc<A
         if dec.need_key && keys.allow() {
             emit(AgentEvent::CameraKeyframe);
         }
+    }
+}
+
+/// Pre-registers Glide Camera at service start on Windows 11 so apps like
+/// Teams already see it before the first Mac session connects.
+pub fn prewarm_camera() {
+    if windows_build() < 22000 {
+        return;
+    }
+    match run_camera_setup() {
+        Ok(()) => info!("Glide Camera pre-registered"),
+        Err(e) => info!("Glide Camera pre-register skipped: {e}"),
     }
 }
 
@@ -886,21 +1014,37 @@ mod tests {
     }
 
     #[test]
-    fn finds_vb_cable_first() {
+    fn finds_cables_including_unitra() {
         let render = vec![
             ep("r0", "Speakers (Realtek(R) Audio)"),
             ep("r1", "Line 1 (Virtual Audio Cable)"),
-            ep("r2", "CABLE Input (VB-Audio Virtual Cable)"),
+            ep("r2", "Speakers (Unitra Virtual Audio Cable)"),
+            ep("r3", "CABLE Input (VB-Audio Virtual Cable)"),
         ];
         let capture = vec![
             ep("c0", "Microphone Array (Realtek(R) Audio)"),
             ep("c1", "Line 1 (Virtual Audio Cable)"),
-            ep("c2", "CABLE Output (VB-Audio Virtual Cable)"),
+            ep("c2", "Microphone Array (Unitra Virtual Audio Cable)"),
+            ep("c3", "CABLE Output (VB-Audio Virtual Cable)"),
         ];
+        // VB-CABLE wins if explicitly installed.
         let c = find_cable(&render, &capture).unwrap();
+        assert_eq!((c.render_id.as_str(), c.capture_id.as_str()), ("r3", "c3"));
+        // Otherwise Glide's bundled Unitra cable is found even though Windows names
+        // its endpoints "Speakers (Unitra Virtual Audio Cable)" and "Microphone Array (...)".
+        let c = find_cable(&render[..3], &capture[..3]).unwrap();
         assert_eq!((c.render_id.as_str(), c.capture_id.as_str()), ("r2", "c2"));
-        let c = find_cable(&render[..2], &capture).unwrap();
+        // Also matches legacy Unitra Speaker / Unitra Microphone names.
+        let c = find_cable(&[ep("ru", "Unitra Speaker")], &[ep("cu", "Unitra Microphone")]).unwrap();
+        assert_eq!((c.render_id.as_str(), c.capture_id.as_str()), ("ru", "cu"));
+        // Falls back to Virtual Audio Cable.
+        let c = find_cable(&render[..2], &capture[..2]).unwrap();
         assert_eq!(c.capture_id, "c1");
-        assert!(find_cable(&render[..1], &capture).is_none());
+        assert!(find_cable(&render[..1], &capture[..1]).is_none());
+        // Cable render endpoints are recognised for loopback/default-speaker protection.
+        assert!(!is_cable_render("Speakers (Realtek(R) Audio)"));
+        assert!(is_cable_render("Speakers (Unitra Virtual Audio Cable)"));
+        assert!(is_cable_render("CABLE Input (VB-Audio Virtual Cable)"));
+        assert!(is_cable_render("Line 1 (Virtual Audio Cable)"));
     }
 }

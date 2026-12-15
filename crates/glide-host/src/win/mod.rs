@@ -23,6 +23,7 @@ pub mod service;
 #[cfg(target_env = "msvc")]
 pub mod tray;
 pub mod update;
+pub mod vaudio;
 pub mod vdisplay;
 
 #[cfg(not(target_env = "msvc"))]

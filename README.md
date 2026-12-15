@@ -85,10 +85,10 @@ Mac's, and a key press the other way.
    Command** in the PC's menu gives it). Someone must be signed in to Windows; a locked PC is
    fine.
 
-For the Mac's microphone, install a virtual audio cable on the PC first:
-[VB-CABLE](https://vb-audio.com/Cable/) (free) or Virtual Audio Cable. Glide makes it the
-PC's default microphone while you're connected. The camera needs nothing more; it needs
-Windows 11. Mac folders use Windows' WebClient service, which Glide turns on.
+The Mac's microphone and camera work out of the box with nothing extra to install on x64 Windows 11:
+Glide installs a Microsoft-signed virtual audio cable (and also works with VB-CABLE or Virtual
+Audio Cable when already installed), makes it the PC's default microphone while you're connected,
+and registers "Glide Camera". Mac folders use Windows' WebClient service, which Glide turns on.
 
 Glide needs a Mac with Apple silicon and macOS 14 or later, and a Windows 11 PC.
 

@@ -219,6 +219,9 @@ impl Host {
         }
         // The Mac's microphone and camera, as last offered; sent again to a reopened engine.
         let mut offer: Option<(bool, bool)> = None;
+        // Reorders out-of-order QUIC uni-stream camera frames before OpenH264.
+        let mut cam_order = CameraOrder::default();
+        let mut last_cam_key_req = tokio::time::Instant::now() - Duration::from_secs(5);
         // Extra Mac screens, sent again to an engine that restarts.
         let mut extra_displays: Vec<DisplaySpec> = Vec::new();
         let mut reopen_at: Option<tokio::time::Instant> = None;
@@ -232,6 +235,12 @@ impl Host {
             };
             let reopen = async {
                 match reopen_at {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let cam_gap_deadline = async {
+                match cam_order.deadline(Duration::from_millis(120)) {
                     Some(t) => tokio::time::sleep_until(t).await,
                     None => std::future::pending().await,
                 }
@@ -330,6 +339,11 @@ impl Host {
                     Some(Incoming::Path(p)) => {
                         direct = p != PathKind::Relay;
                         info!("path is now {p:?}");
+                        cam_order.resync();
+                        if client_devices && offer.is_some_and(|(_, cam)| cam) {
+                            last_cam_key_req = tokio::time::Instant::now();
+                            session.send(&Msg::CameraKeyframe);
+                        }
                         if let Some(l) = &link {
                             l.cmd.send(AgentCmd::SetPath(direct));
                             l.cmd.send(AgentCmd::RequestKeyframe);
@@ -343,8 +357,15 @@ impl Host {
                         }
                     }
                     Some(Incoming::Camera(h, data)) => {
-                        if let Some(l) = &link {
-                            l.cmd.send(AgentCmd::Camera { key: h.is_keyframe(), data: data.to_vec() });
+                        let now = tokio::time::Instant::now();
+                        for (key, frame) in cam_order.push(h.frame_id, h.is_keyframe(), data, now) {
+                            if let Some(l) = &link {
+                                l.cmd.send(AgentCmd::Camera { key, data: frame.to_vec() });
+                            }
+                        }
+                        if cam_order.need_key && client_devices && last_cam_key_req.elapsed() > Duration::from_millis(300) {
+                            last_cam_key_req = now;
+                            session.send(&Msg::CameraKeyframe);
                         }
                     }
                     Some(Incoming::Video(..)) | Some(Incoming::Audio(..)) | Some(Incoming::DisplayVideo(..)) => {}
@@ -393,6 +414,13 @@ impl Host {
                         reopen_at = Some(tokio::time::Instant::now() + Duration::from_millis(400));
                     }
                 },
+                _ = cam_gap_deadline => {
+                    cam_order.give_up();
+                    if client_devices && last_cam_key_req.elapsed() > Duration::from_millis(300) {
+                        last_cam_key_req = tokio::time::Instant::now();
+                        session.send(&Msg::CameraKeyframe);
+                    }
+                }
                 _ = reopen => {
                     reopen_at = None;
                     if let Some(p) = start.clone() {
@@ -450,4 +478,117 @@ pub fn host_name() -> String {
         .map(|s| s.trim().trim_end_matches(".local").to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "PC".into())
+}
+
+/// Puts incoming Mac camera frames back in sending order before OpenH264.
+/// Each camera frame travels on its own QUIC unidirectional stream, so frame
+/// N+1 can finish ahead of frame N; holding briefly avoids reference-frame
+/// corruption and unnecessary keyframe stalls.
+#[derive(Default)]
+struct CameraOrder {
+    next: Option<u32>,
+    held: std::collections::BTreeMap<u32, (bool, bytes::Bytes)>,
+    waiting_since: Option<tokio::time::Instant>,
+    need_key: bool,
+}
+
+impl CameraOrder {
+    fn push(&mut self, id: u32, key: bool, data: bytes::Bytes, now: tokio::time::Instant) -> Vec<(bool, bytes::Bytes)> {
+        let behind = |n: u32| (n.wrapping_sub(id) as i32) > 0;
+        let mut out = Vec::new();
+        if key {
+            if self.next.is_some_and(behind) && !self.need_key {
+                return out;
+            }
+            self.need_key = false;
+            self.held.retain(|&k, _| (k.wrapping_sub(id) as i32) > 0);
+            self.next = Some(id.wrapping_add(1));
+            out.push((true, data));
+        } else if self.need_key {
+            return out;
+        } else {
+            match self.next {
+                None => {
+                    self.next = Some(id.wrapping_add(1));
+                    out.push((false, data));
+                }
+                Some(n) if n == id => {
+                    self.next = Some(id.wrapping_add(1));
+                    out.push((false, data));
+                }
+                Some(n) if behind(n) => return out,
+                Some(_) => {
+                    self.held.insert(id, (false, data));
+                    self.waiting_since.get_or_insert(now);
+                    if self.held.len() > 16 {
+                        self.give_up();
+                    }
+                    return out;
+                }
+            }
+        }
+        while let Some(n) = self.next {
+            match self.held.remove(&n) {
+                Some(f) => {
+                    out.push(f);
+                    self.next = Some(n.wrapping_add(1));
+                }
+                None => break,
+            }
+        }
+        self.waiting_since = if self.held.is_empty() { None } else { Some(now) };
+        out
+    }
+
+    fn deadline(&self, wait: Duration) -> Option<tokio::time::Instant> {
+        self.waiting_since.map(|t| t + wait)
+    }
+
+    fn give_up(&mut self) {
+        self.held.clear();
+        self.waiting_since = None;
+        self.need_key = true;
+    }
+
+    fn resync(&mut self) {
+        self.held.clear();
+        self.waiting_since = None;
+        self.next = None;
+        self.need_key = true;
+    }
+}
+
+#[cfg(test)]
+mod camera_order_tests {
+    use super::*;
+
+    #[test]
+    fn reorders_out_of_order_camera_frames() {
+        let now = tokio::time::Instant::now();
+        let mut o = CameraOrder::default();
+        let out = o.push(0, true, bytes::Bytes::from_static(b"k0"), now);
+        assert_eq!(out.len(), 1);
+        // Frame 2 arrives before frame 1 on QUIC uni-streams.
+        assert!(o.push(2, false, bytes::Bytes::from_static(b"p2"), now).is_empty());
+        assert!(o.deadline(Duration::from_millis(120)).is_some());
+        let out = o.push(1, false, bytes::Bytes::from_static(b"p1"), now);
+        let tags: Vec<&[u8]> = out.iter().map(|(_, b)| b.as_ref()).collect();
+        assert_eq!(tags, vec![b"p1".as_slice(), b"p2".as_slice()]);
+        assert!(!o.need_key);
+    }
+
+    #[test]
+    fn keyframe_recovers_after_loss() {
+        let now = tokio::time::Instant::now();
+        let mut o = CameraOrder::default();
+        o.push(0, true, bytes::Bytes::from_static(b"k0"), now);
+        o.push(2, false, bytes::Bytes::from_static(b"p2"), now);
+        o.give_up();
+        assert!(o.need_key);
+        assert!(o.push(3, false, bytes::Bytes::from_static(b"p3"), now).is_empty());
+        let out = o.push(4, true, bytes::Bytes::from_static(b"k4"), now);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].0);
+        assert!(!o.need_key);
+    }
 }

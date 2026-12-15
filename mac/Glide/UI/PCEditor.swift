@@ -110,7 +110,7 @@ struct PCEditor: View {
                     Toggle("Microphone", isOn: $pc.redirectMicrophone)
                 }
             }
-            hint("Apps on the PC, like Teams, get “Glide Camera” and the microphone of a virtual audio cable. They turn this Mac's camera and microphone on only while they use them.")
+            hint("Apps on the PC, like Teams, get “Glide Camera” and a virtual microphone. They turn this Mac's camera and microphone on only while they use them.")
         }
         .formStyle(.columns)
         .padding(20)

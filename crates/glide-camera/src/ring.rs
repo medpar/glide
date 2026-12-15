@@ -81,11 +81,22 @@ impl Ring {
         unsafe { self.base.add(HEADER_BYTES + i * SLOT_BYTES) }
     }
 
-    /// Writer: set up a new section.
+    /// Writer: set up a new section (or reset writer fields after an agent
+    /// restart while keeping any live reader demand intact).
     pub fn init(&self) {
         let h = self.header();
+        h.latest.store(0, Ordering::Relaxed);
+        h.written_ms.store(0, Ordering::Relaxed);
         h.version.store(VERSION, Ordering::Relaxed);
         h.magic.store(MAGIC, Ordering::Release);
+    }
+
+    /// Writer: clear the newest picture when disconnecting so apps don't hold
+    /// a frozen frame until `STALE_MS` elapses.
+    pub fn mark_writer_stopped(&self) {
+        let h = self.header();
+        h.written_ms.store(0, Ordering::Release);
+        h.latest.store(0, Ordering::Release);
     }
 
     pub fn valid(&self) -> bool {
@@ -182,12 +193,13 @@ impl Ring {
     }
 }
 
-/// Scale an NV12 picture to another size (nearest neighbour; the Mac
-/// normally sends the size the app asked for, so this is rarely used).
-/// `dst` rows are `pitch` bytes apart, luma rows first, then chroma rows.
+/// Scale an NV12 picture to another size with aspect-preserving center-crop
+/// and bilinear interpolation (so 16:9 never stretches faces into 4:3, and
+/// edges stay crisp). `dst` rows are `pitch` bytes apart, luma rows first,
+/// then interleaved UV chroma rows.
 pub fn scale_nv12(src: &[u8], sw: u32, sh: u32, dst: &mut [u8], dw: u32, dh: u32, pitch: usize) -> bool {
     let (sw, sh, dw, dh) = (sw as usize, sh as usize, dw as usize, dh as usize);
-    if src.len() < sw * sh * 3 / 2 || dst.len() < pitch * dh * 3 / 2 || pitch < dw || sw == 0 || sh == 0 {
+    if src.len() < sw * sh * 3 / 2 || dst.len() < pitch * dh * 3 / 2 || pitch < dw || sw < 2 || sh < 2 || dw < 2 || dh < 2 {
         return false;
     }
     if sw == dw && sh == dh {
@@ -196,23 +208,74 @@ pub fn scale_nv12(src: &[u8], sw: u32, sh: u32, dst: &mut [u8], dw: u32, dh: u32
         }
         return true;
     }
+    // Center-crop the source to the destination aspect ratio (even-aligned for 4:2:0).
+    let (cx, cy, cw, ch) = if sw * dh > dw * sh {
+        let cw = ((sh * dw / dh) & !1).clamp(2, sw);
+        (((sw - cw) / 2) & !1, 0, cw, sh)
+    } else if dw * sh > sw * dh {
+        let ch = ((sw * dh / dw) & !1).clamp(2, sh);
+        (0, ((sh - ch) / 2) & !1, sw, ch)
+    } else {
+        (0, 0, sw, sh)
+    };
+
+    // 16.16 fixed-point bilinear luma.
+    let step_x = ((cw as u64) << 16) / dw as u64;
+    let step_y = ((ch as u64) << 16) / dh as u64;
+    let max_x = cx + cw - 1;
+    let max_y = cy + ch - 1;
     for y in 0..dh {
-        let sy = y * sh / dh;
-        let row = &src[sy * sw..sy * sw + sw];
+        let fy = ((y as u64 * step_y) + (step_y >> 1)).saturating_sub(32768);
+        let sy0 = (cy + (fy >> 16) as usize).min(max_y);
+        let sy1 = (sy0 + 1).min(max_y);
+        let wy = ((fy & 0xFFFF) >> 8) as u32;
+        let wy0 = 256 - wy;
+        let r0 = &src[sy0 * sw..sy0 * sw + sw];
+        let r1 = &src[sy1 * sw..sy1 * sw + sw];
         let out = &mut dst[y * pitch..y * pitch + dw];
-        for (x, o) in out.iter_mut().enumerate() {
-            *o = row[x * sw / dw];
+        let mut fx = (step_x >> 1).saturating_sub(32768);
+        for o in out.iter_mut() {
+            let sx0 = (cx + (fx >> 16) as usize).min(max_x);
+            let sx1 = (sx0 + 1).min(max_x);
+            let wx = ((fx & 0xFFFF) >> 8) as u32;
+            let wx0 = 256 - wx;
+            let top = r0[sx0] as u32 * wx0 + r0[sx1] as u32 * wx;
+            let bot = r1[sx0] as u32 * wx0 + r1[sx1] as u32 * wx;
+            *o = ((top * wy0 + bot * wy + 32768) >> 16) as u8;
+            fx += step_x;
         }
     }
+
+    // 16.16 fixed-point bilinear UV chroma (half resolution in both axes).
     let (suv, duv) = (&src[sw * sh..], pitch * dh);
-    for y in 0..dh / 2 {
-        let sy = y * (sh / 2) / (dh / 2).max(1);
-        let row = &suv[sy * sw..sy * sw + sw];
+    let (scx, scy, scw, sch) = (cx / 2, cy / 2, (cw / 2).max(1), (ch / 2).max(1));
+    let (dcw, dch) = ((dw / 2).max(1), (dh / 2).max(1));
+    let cstep_x = ((scw as u64) << 16) / dcw as u64;
+    let cstep_y = ((sch as u64) << 16) / dch as u64;
+    let cmax_x = scx + scw - 1;
+    let cmax_y = scy + sch - 1;
+    for y in 0..dch {
+        let fy = ((y as u64 * cstep_y) + (cstep_y >> 1)).saturating_sub(32768);
+        let sy0 = (scy + (fy >> 16) as usize).min(cmax_y);
+        let sy1 = (sy0 + 1).min(cmax_y);
+        let wy = ((fy & 0xFFFF) >> 8) as u32;
+        let wy0 = 256 - wy;
+        let r0 = &suv[sy0 * sw..sy0 * sw + sw];
+        let r1 = &suv[sy1 * sw..sy1 * sw + sw];
         let out = &mut dst[duv + y * pitch..duv + y * pitch + dw];
-        for x in 0..dw / 2 {
-            let sx = (x * (sw / 2) / (dw / 2).max(1)) * 2;
-            out[x * 2] = row[sx];
-            out[x * 2 + 1] = row[sx + 1];
+        let mut fx = (cstep_x >> 1).saturating_sub(32768);
+        for x in 0..dcw {
+            let sx0 = (scx + (fx >> 16) as usize).min(cmax_x) * 2;
+            let sx1 = ((scx + (fx >> 16) as usize) + 1).min(cmax_x) * 2;
+            let wx = ((fx & 0xFFFF) >> 8) as u32;
+            let wx0 = 256 - wx;
+            let tu = r0[sx0] as u32 * wx0 + r0[sx1] as u32 * wx;
+            let bu = r1[sx0] as u32 * wx0 + r1[sx1] as u32 * wx;
+            out[x * 2] = ((tu * wy0 + bu * wy + 32768) >> 16) as u8;
+            let tv = r0[sx0 + 1] as u32 * wx0 + r0[sx1 + 1] as u32 * wx;
+            let bv = r1[sx0 + 1] as u32 * wx0 + r1[sx1 + 1] as u32 * wx;
+            out[x * 2 + 1] = ((tv * wy0 + bv * wy + 32768) >> 16) as u8;
+            fx += cstep_x;
         }
     }
     true
@@ -252,11 +315,30 @@ mod tests {
     }
 
     #[test]
-    fn scales() {
-        let src: Vec<u8> = (0..4 * 4 * 3 / 2).map(|i| i as u8).collect();
-        let mut dst = vec![0u8; 2 * 2 * 3 / 2];
-        assert!(scale_nv12(&src, 4, 4, &mut dst, 2, 2, 2));
-        assert_eq!(&dst[..4], &[0, 2, 8, 10]);
-        assert_eq!(&dst[4..], &[16, 17]);
+    fn scales_bilinear_and_center_crops() {
+        // Uniform NV12 frame stays exact through bilinear scaling.
+        let mut src = vec![0u8; 8 * 8 * 3 / 2];
+        src[..64].fill(140);
+        for uv in src[64..].chunks_exact_mut(2) {
+            uv[0] = 90;
+            uv[1] = 180;
+        }
+        let mut dst = vec![0u8; 4 * 4 * 3 / 2];
+        assert!(scale_nv12(&src, 8, 8, &mut dst, 4, 4, 4));
+        assert!(dst[..16].iter().all(|&v| v == 140));
+        assert!(dst[16..].chunks_exact(2).all(|uv| uv == [90, 180]));
+
+        // Aspect-preserving center-crop: 16x8 (2:1) cropped to 4x4 (1:1) takes
+        // the middle columns x=4..12, ignoring bright left/right margins.
+        let mut wide = vec![0u8; 16 * 8 * 3 / 2];
+        for y in 0..8 {
+            for x in 0..16 {
+                wide[y * 16 + x] = if (4..12).contains(&x) { 200 } else { 20 };
+            }
+        }
+        wide[128..].fill(128);
+        let mut sq = vec![0u8; 4 * 4 * 3 / 2];
+        assert!(scale_nv12(&wide, 16, 8, &mut sq, 4, 4, 4));
+        assert!(sq[..16].iter().all(|&v| v == 200), "got {:?}", &sq[..16]);
     }
 }

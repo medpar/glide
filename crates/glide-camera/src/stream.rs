@@ -171,6 +171,16 @@ impl Stream {
         }
         inner.next_at = None;
         inner.running = true;
+        // Signal camera demand immediately on stream start so the Mac wakes up
+        // without waiting for the first RequestSample tick.
+        if inner.mapping.is_none() {
+            inner.tried_at = Some(Instant::now());
+            inner.mapping = Mapping::open();
+        }
+        if let Some(m) = &inner.mapping {
+            let now_ms = unsafe { GetTickCount64() };
+            m.ring.mark_read(now_ms, inner.width, inner.height, inner.fps);
+        }
         drop(inner);
         if send_event {
             unsafe { self.queue.QueueEventParamVar(MEStreamStarted.0 as u32, &GUID::zeroed(), HRESULT(0), now)? };
@@ -279,7 +289,7 @@ impl IMFMediaStream_Impl for Stream_Impl {
             _ => now + step,
         });
         let now_ms = unsafe { GetTickCount64() };
-        if inner.mapping.is_none() && inner.tried_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+        if inner.mapping.is_none() && inner.tried_at.is_none_or(|t| t.elapsed() > Duration::from_millis(200)) {
             inner.tried_at = Some(Instant::now());
             inner.mapping = Mapping::open();
         }

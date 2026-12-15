@@ -64,9 +64,18 @@ impl CameraDecoder {
         for row in 0..h / 2 {
             let out = &mut chroma[row * w..row * w + w];
             let (ur, vr) = (&u[row * us..row * us + w / 2], &v[row * vs..row * vs + w / 2]);
-            for x in 0..w / 2 {
-                out[x * 2] = ur[x];
-                out[x * 2 + 1] = vr[x];
+            let mut oc = out.chunks_exact_mut(16);
+            let mut uc = ur.chunks_exact(8);
+            let mut vc = vr.chunks_exact(8);
+            for ((o, u8s), v8s) in (&mut oc).zip(&mut uc).zip(&mut vc) {
+                for k in 0..8 {
+                    o[k * 2] = u8s[k];
+                    o[k * 2 + 1] = v8s[k];
+                }
+            }
+            for ((o, &ub), &vb) in oc.into_remainder().chunks_exact_mut(2).zip(uc.remainder()).zip(vc.remainder()) {
+                o[0] = ub;
+                o[1] = vb;
             }
         }
         Ok(Some((w as u32, h as u32, &self.nv12)))
@@ -118,5 +127,32 @@ mod tests {
         assert!((mid - 200).abs() < 8, "luma {mid}");
         let uv = &nv12[w * h + w * (h / 4) + w / 2..];
         assert!((uv[0] as i32 - 90).abs() < 8 && (uv[1] as i32 - 160).abs() < 8, "chroma {} {}", uv[0], uv[1]);
+    }
+
+    #[test]
+    fn benchmark_camera_decode_and_nv12() {
+        let (w, h) = (1280usize, 720usize);
+        let mut enc = SoftEncoder::new(w, h, 2500, 30.0).unwrap();
+        let mut dec = CameraDecoder::new().unwrap();
+        let y: Vec<u8> = (0..w * h).map(|i| ((i % w + (i / w)) % 200 + 16) as u8).collect();
+        let u = vec![100u8; w * h / 4];
+        let v = vec![150u8; w * h / 4];
+        let mut frames = Vec::new();
+        for f in 0..30 {
+            if f == 0 {
+                enc.force_keyframe();
+            }
+            frames.push(enc.encode(&y, &u, &v, (w, w / 2, w / 2)).unwrap());
+        }
+        let t0 = std::time::Instant::now();
+        let mut decoded = 0;
+        for (data, key) in &frames {
+            if dec.decode(data, *key).unwrap().is_some() {
+                decoded += 1;
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / decoded.max(1) as f64;
+        eprintln!("BENCH camera 720p30 decode+NV12: {ms:.2} ms/frame ({decoded}/30 frames)");
+        assert_eq!(decoded, 30);
     }
 }

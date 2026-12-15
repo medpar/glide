@@ -190,10 +190,31 @@ unsafe fn device_id(device: &IMMDevice) -> String {
     }
 }
 
+/// Picks the default playback endpoint, never capturing from a virtual
+/// microphone cable (which would echo the Mac's own microphone back to it).
+unsafe fn pick_output_device(devices: &IMMDeviceEnumerator) -> Result<IMMDevice> {
+    unsafe {
+        if let Ok(def) = devices.GetDefaultAudioEndpoint(eRender, eConsole) {
+            let name = super::devices::name_of(&def);
+            if !super::devices::is_cable_render(&name) {
+                return Ok(def);
+            }
+            warn!("audio capture: skipping virtual cable default speaker '{name}'");
+        }
+        let all = super::devices::endpoints(devices, eRender);
+        for (id, name) in all {
+            if !super::devices::is_cable_render(&name) {
+                return Ok(devices.GetDevice(&windows::core::HSTRING::from(id))?);
+            }
+        }
+        bail!("no real audio output device found")
+    }
+}
+
 unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u32) -> Result<()> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let device = pick_output_device(&devices)?;
         let id = device_id(&device);
 
         // Prefer letting Windows convert to 48 kHz stereo float.
@@ -238,6 +259,10 @@ unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u
         let mut pending: Vec<f32> = Vec::with_capacity(PACKET * 4);
         let mut last_data = Instant::now();
         let mut last_device_check = Instant::now();
+        // Keep sending packets for 500 ms after speech pauses so brief gaps
+        // between words in a call never starve the Mac's jitter buffer.
+        const SILENCE_HANGOVER: u32 = 50;
+        let mut silent_run = SILENCE_HANGOVER;
         let result = loop {
             if stop.load(Ordering::Relaxed) {
                 break Ok(());
@@ -269,15 +294,21 @@ unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u
                 last_data = Instant::now();
             }
             // After a pause, pad and send the tail instead of holding it back.
-            if !pending.is_empty() && pending.len() < PACKET && last_data.elapsed() > Duration::from_millis(30) {
+            if !pending.is_empty() && pending.len() < PACKET && last_data.elapsed() > Duration::from_millis(20) {
                 pending.resize(PACKET, 0.0);
             }
             let mut start = 0;
             while pending.len() - start >= PACKET {
                 let pkt = &pending[start..start + PACKET];
                 start += PACKET;
-                if pkt.iter().all(|&v| v == 0.0) {
-                    continue;
+                let silent = pkt.iter().all(|&v| v == 0.0);
+                if silent {
+                    if silent_run >= SILENCE_HANGOVER {
+                        continue;
+                    }
+                    silent_run += 1;
+                } else {
+                    silent_run = 0;
                 }
                 if let Some(data) = enc.encode(pkt) {
                     emit(AgentEvent::Audio { seq: *seq, data });
@@ -285,10 +316,10 @@ unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u
                 }
             }
             pending.drain(..start);
-            // Follow the user switching output devices.
+            // Follow the user switching output devices (ignoring virtual mic cables).
             if last_device_check.elapsed() > Duration::from_secs(2) {
                 last_device_check = Instant::now();
-                let now = devices.GetDefaultAudioEndpoint(eRender, eConsole).map(|d| device_id(&d)).unwrap_or_default();
+                let now = pick_output_device(&devices).map(|d| device_id(&d)).unwrap_or_default();
                 if now != id {
                     break Err(anyhow::anyhow!("default output device changed"));
                 }
