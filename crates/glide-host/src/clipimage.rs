@@ -51,9 +51,15 @@ pub fn png_to_dibs(png: &[u8]) -> Option<DibPair> {
                 3 => (p[0], p[1], p[2], 255),
                 _ => (p[0], p[1], p[2], p[3]),
             };
-            let on_white = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
-            dib.extend_from_slice(&[on_white(b), on_white(g), on_white(r), 255]);
             dibv5.extend_from_slice(&[b, g, r, a]);
+            if a == 255 {
+                dib.extend_from_slice(&[b, g, r, 255]);
+            } else {
+                let aa = a as u32;
+                let inv = 255 - aa;
+                let on_white = |c: u8| ((c as u32 * aa + 255 * inv + 127) / 255) as u8;
+                dib.extend_from_slice(&[on_white(b), on_white(g), on_white(r), 255]);
+            }
         }
     }
     Some(DibPair { dib, dibv5 })
@@ -149,8 +155,8 @@ fn info_header(w: usize, h: usize, density: (u32, u32)) -> [u8; 40] {
 fn v5_header(w: usize, h: usize, density: (u32, u32)) -> [u8; 124] {
     let mut b = [0u8; 124];
     b[..40].copy_from_slice(&info_header(w, h, density));
-    // bV5Size = 124, bV5Compression = BI_BITFIELDS (3), RGBA masks, LCS_sRGB, LCS_GM_IMAGES.
-    let fields: [(usize, u32); 8] = [
+    // bV5Size = 124, bV5Compression = BI_BITFIELDS (3), RGBA masks, LCS_sRGB.
+    let fields: [(usize, u32); 7] = [
         (0, 124),
         (16, 3),
         (40, 0x00FF_0000), // red
@@ -158,7 +164,6 @@ fn v5_header(w: usize, h: usize, density: (u32, u32)) -> [u8; 124] {
         (48, 0x0000_00FF), // blue
         (52, 0xFF00_0000), // alpha
         (56, 0x7352_4742), // LCS_sRGB ('sRGB')
-        (108, 4),          // LCS_GM_IMAGES
     ];
     for (at, v) in fields {
         b[at..at + 4].copy_from_slice(&v.to_le_bytes());

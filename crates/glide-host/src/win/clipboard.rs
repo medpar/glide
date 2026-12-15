@@ -297,8 +297,11 @@ fn write(hwnd: HWND, items: &[ClipItem]) -> bool {
                 ClipKind::Png => {
                     put(format(w!("PNG")), &item.data);
                     if let Some(pair) = bitmap {
-                        put(CF_DIBV5.0 as u32, &pair.dibv5);
+                        // Put CF_DIB before CF_DIBV5 so Windows' automatic CF_BITMAP
+                        // synthesis uses the fast 32-bit BI_RGB path, while apps
+                        // requesting CF_DIBV5 or PNG directly still get alpha & DPI.
                         put(CF_DIB.0 as u32, &pair.dib);
+                        put(CF_DIBV5.0 as u32, &pair.dibv5);
                     }
                 }
             }

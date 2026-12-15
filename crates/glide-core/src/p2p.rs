@@ -165,7 +165,7 @@ fn transport_config() -> quinn::TransportConfig {
     // Keep peer ACK delay tiny so RTT estimates stay sharp and lost packets
     // are detected in milliseconds rather than waiting on a 25 ms delayed ACK.
     let mut ack = quinn::AckFrequencyConfig::default();
-    ack.ack_eliciting_threshold(1u32.into());
+    ack.ack_eliciting_threshold(2u32.into());
     ack.max_ack_delay(Some(Duration::from_millis(2)));
     t.ack_frequency_config(Some(ack));
     // Finish each prioritized video frame stream cleanly without interleaving.

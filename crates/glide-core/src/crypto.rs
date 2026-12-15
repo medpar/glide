@@ -11,10 +11,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use bytes::Bytes;
-use chacha20poly1305::aead::AeadInPlace;
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, Tag};
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use hmac::{Hmac, Mac};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use sha2::Sha256;
 
 pub const NOISE_PARAMS: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
@@ -219,14 +218,16 @@ fn nonce_bytes(n: u64) -> [u8; 12] {
 }
 
 /// Encrypts outgoing packets: wire = nonce(8, LE) ‖ ciphertext ‖ tag(16).
+/// Uses ring's SIMD-accelerated RFC 8439 ChaCha20-Poly1305 (NEON / AVX2).
 pub struct Sealer {
-    cipher: ChaCha20Poly1305,
+    cipher: LessSafeKey,
     counter: AtomicU64,
 }
 
 impl Sealer {
     pub fn new(key: &[u8; 32]) -> Sealer {
-        Sealer { cipher: ChaCha20Poly1305::new(key.into()), counter: AtomicU64::new(1) }
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, key).expect("chacha20poly1305 key");
+        Sealer { cipher: LessSafeKey::new(unbound), counter: AtomicU64::new(1) }
     }
 
     /// Seal `class ‖ parts…` into a single wire packet.
@@ -241,9 +242,9 @@ impl Sealer {
         }
         let tag = self
             .cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&nonce_bytes(n)), &[], &mut out[8..])
+            .seal_in_place_separate_tag(Nonce::assume_unique_for_key(nonce_bytes(n)), Aad::empty(), &mut out[8..])
             .expect("chacha20poly1305 encrypt");
-        out.extend_from_slice(&tag);
+        out.extend_from_slice(tag.as_ref());
         out
     }
 }
@@ -287,14 +288,15 @@ impl ReplayWindow {
 
 /// Decrypts incoming packets and rejects replays.
 pub struct Opener {
-    cipher: ChaCha20Poly1305,
+    cipher: LessSafeKey,
     window: Mutex<ReplayWindow>,
 }
 
 impl Opener {
     pub fn new(key: &[u8; 32]) -> Opener {
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, key).expect("chacha20poly1305 key");
         Opener {
-            cipher: ChaCha20Poly1305::new(key.into()),
+            cipher: LessSafeKey::new(unbound),
             window: Mutex::new(ReplayWindow { top: 0, bits: [0; 64] }),
         }
     }
@@ -313,9 +315,8 @@ impl Opener {
         }
         let n = u64::from_le_bytes(wire[offset..offset + 8].try_into()?);
         let tag_at = wire.len() - 16;
-        let tag = Tag::clone_from_slice(&wire[tag_at..]);
         self.cipher
-            .decrypt_in_place_detached(Nonce::from_slice(&nonce_bytes(n)), &[], &mut wire[offset + 8..tag_at], &tag)
+            .open_in_place(Nonce::assume_unique_for_key(nonce_bytes(n)), Aad::empty(), &mut wire[offset + 8..])
             .map_err(|_| anyhow!("packet authentication failed"))?;
         if !self.window.lock().unwrap().check_and_set(n) {
             bail!("replayed packet");
@@ -432,6 +433,34 @@ mod tests {
         let w2 = s.seal(1, &[b"2"]);
         assert!(o.open(w2).is_ok());
         assert!(o.open(w1).is_ok());
+    }
+
+    #[test]
+    fn wire_compatible_with_legacy_chacha20poly1305() {
+        use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce as LegacyNonce, aead::AeadInPlace};
+        let key = [0x5Au8; 32];
+        let legacy = ChaCha20Poly1305::new(&key.into());
+        let sealer = Sealer::new(&key);
+        let opener = Opener::new(&key);
+
+        // ring seal -> legacy open
+        let wire = sealer.seal(3, &[b"glide-", b"compat"]);
+        let n = u64::from_le_bytes(wire[..8].try_into().unwrap());
+        let mut plain = wire[8..wire.len() - 16].to_vec();
+        let tag = chacha20poly1305::Tag::clone_from_slice(&wire[wire.len() - 16..]);
+        legacy.decrypt_in_place_detached(LegacyNonce::from_slice(&nonce_bytes(n)), &[], &mut plain, &tag).unwrap();
+        assert_eq!(plain, b"\x03glide-compat");
+
+        // legacy seal -> ring open_at (with 4-byte relay length prefix)
+        let mut buf = vec![0u8; 4];
+        buf.extend_from_slice(&42u64.to_le_bytes());
+        buf.push(9);
+        buf.extend_from_slice(b"from-old-peer");
+        let ltag = legacy.encrypt_in_place_detached(LegacyNonce::from_slice(&nonce_bytes(42)), &[], &mut buf[12..]).unwrap();
+        buf.extend_from_slice(&ltag);
+        let (cls, body) = opener.open_at(buf, 4).unwrap();
+        assert_eq!(cls, 9);
+        assert_eq!(&body[..], b"from-old-peer");
     }
 
     #[test]

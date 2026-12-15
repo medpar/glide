@@ -166,7 +166,7 @@ impl MfEncoder {
                 let _ = api.SetValue(&CODECAPI_AVEncCommonRealTime, &var_bool(true));
                 let _ = api.SetValue(&CODECAPI_AVEncCommonAllowFrameDrops, &var_bool(false));
                 let _ = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &var_u32(eAVEncCommonRateControlMode_CBR.0 as u32));
-                let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var_u32(kbps * 1000));
+                let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var_u32(kbps.saturating_mul(1000)));
                 let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var_u32(0));
                 let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &var_u32(fps * 600));
                 // Favor real-time low-latency speed (0-33 maps to Intel QSV fast
@@ -177,7 +177,7 @@ impl MfEncoder {
                 // Allow near-lossless QPs on still text and high-bitrate LAN,
                 // while capping MaxQP so scrolling text stays crisp.
                 let _ = api.SetValue(&CODECAPI_AVEncVideoMinQP, &var_u32(10));
-                let _ = api.SetValue(&CODECAPI_AVEncVideoMaxQP, &var_u32(32));
+                let _ = api.SetValue(&CODECAPI_AVEncVideoMaxQP, &var_u32(38));
                 if codec == Codec::H264 {
                     let _ = api.SetValue(&CODECAPI_AVEncH264CABACEnable, &var_bool(true));
                 }
@@ -196,7 +196,7 @@ impl MfEncoder {
                 let out_type = MFCreateMediaType()?;
                 out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 out_type.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
-                out_type.SetUINT32(&MF_MT_AVG_BITRATE, kbps * 1000)?;
+                out_type.SetUINT32(&MF_MT_AVG_BITRATE, kbps.saturating_mul(1000))?;
                 out_type.SetUINT64(&MF_MT_FRAME_SIZE, frame_size)?;
                 out_type.SetUINT64(&MF_MT_FRAME_RATE, frame_rate)?;
                 out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -288,7 +288,7 @@ impl MfEncoder {
             unsafe {
                 // Only the rate changes on the fly: some encoders restart (and
                 // send a keyframe) when the buffer size changes mid-stream.
-                let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var_u32(kbps * 1000));
+                let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var_u32(kbps.saturating_mul(1000)));
             }
         }
     }
