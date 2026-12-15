@@ -258,6 +258,21 @@ pub enum Msg {
     TunnelData(Vec<u8>),
     /// The sender has nothing more to send.
     TunnelEof,
+
+    // ---- display & video stream configuration (1.2.0 and later) ----
+    // Send only to a PC whose `HostInfo.version` is at least `CONFIGURE_SINCE`.
+    /// Client → host: desired virtual display size, Windows DPI scale, refresh
+    /// rate and colour range. Sent before `Start` and whenever the window
+    /// resizes, moves to another screen, or changes scale.
+    ConfigureStream {
+        resolution: Option<(u32, u32)>,
+        /// Desired Windows DPI scale in percent (e.g. 100, 200); 0 = keep/100.
+        scale_percent: u32,
+        /// Target frame rate (e.g. 60, 120); 0 = unchanged.
+        max_fps: u8,
+        /// Client renders full-range BT.709 YUV (`video_flags::FULL_RANGE`).
+        full_range: bool,
+    },
 }
 
 impl Msg {
@@ -273,6 +288,8 @@ pub mod video_flags {
     pub const KEYFRAME: u8 = 1;
     /// Re-encode of an unchanged screen to sharpen quality.
     pub const REFINE: u8 = 2;
+    /// Pixels are full-range BT.709 (0..255) instead of studio range (16..235).
+    pub const FULL_RANGE: u8 = 4;
 }
 
 /// Fixed header in front of every encoded frame (Annex B bitstream follows).
@@ -389,6 +406,13 @@ mod tests {
     fn msg_roundtrip() {
         let m = Msg::Input(InputEvent::Key { scancode: 0x11D, down: true });
         assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
+        let c = Msg::ConfigureStream {
+            resolution: Some((3024, 1890)),
+            scale_percent: 200,
+            max_fps: 120,
+            full_range: true,
+        };
+        assert_eq!(Msg::decode(&c.encode()).unwrap(), c);
     }
 
     #[test]

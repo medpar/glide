@@ -143,8 +143,8 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
                     st.input(e);
                     dirty = true;
                 }
-                AgentCmd::Ack { id } => {
-                    if let Some(kbps) = pacer.on_ack(id, now_us()) {
+                AgentCmd::Ack { id, at_us } => {
+                    if let Some(kbps) = pacer.on_ack(id, at_us) {
                         if let Some(e) = &mut enc {
                             e.set_bitrate(kbps);
                         }

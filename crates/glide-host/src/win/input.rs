@@ -11,11 +11,12 @@ pub struct Injector {
     rect: RECT,
     keys: HashSet<u16>,
     buttons: HashSet<u8>,
+    last_move_seq: Option<u16>,
 }
 
 impl Injector {
     pub fn new(rect: RECT) -> Injector {
-        Injector { rect, keys: HashSet::new(), buttons: HashSet::new() }
+        Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), last_move_seq: None }
     }
 
     pub fn set_rect(&mut self, rect: RECT) {
@@ -117,7 +118,19 @@ impl Injector {
 
     pub fn handle(&mut self, e: InputEvent) {
         match e {
-            InputEvent::MouseMove { x, y, .. } => Self::send(&[self.mouse(x, y, MOUSE_EVENT_FLAGS(0), 0)]),
+            InputEvent::MouseMove { x, y, seq } => {
+                // Drop stale out-of-order UDP datagrams so the cursor never jumps backwards.
+                // Allow repeated seq == 0 (synthetic probes that don't increment seq).
+                if seq != 0 {
+                    if let Some(last) = self.last_move_seq {
+                        if (seq.wrapping_sub(last) as i16) < 0 {
+                            return;
+                        }
+                    }
+                    self.last_move_seq = Some(seq);
+                }
+                Self::send(&[self.mouse(x, y, MOUSE_EVENT_FLAGS(0), 0)]);
+            }
             InputEvent::MouseButton { button, down, x, y } => {
                 let (flags, data) = match (button, down) {
                     (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
@@ -183,6 +196,7 @@ impl Injector {
     }
 
     pub fn release_all(&mut self) {
+        self.last_move_seq = None;
         let mut v: Vec<INPUT> = self.keys.drain().map(|k| Self::key(k, false)).collect();
         for b in self.buttons.drain() {
             let flags = match b {

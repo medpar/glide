@@ -202,14 +202,14 @@ fn encode_test(device: &ID3D11Device, context: &ID3D11DeviceContext, codec: Code
         use super::capture::{Converter, texture};
         use super::mft::MfEncoder;
         let src = texture(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE.0 as u32 | D3D11_BIND_RENDER_TARGET.0 as u32)?;
-        let mut conv = Converter::new(device, context, &src, w, h, w, h).context("GPU colour conversion")?;
         let started = Instant::now();
         // As a session does: a hardware encoder that refuses 120 frames a second runs at 60.
-        let (mut enc, note) = match MfEncoder::new(device, codec, w, h, fps, 20_000) {
+        let (mut enc, note) = match MfEncoder::new(device, codec, w, h, fps, 20_000, true) {
             Ok(e) => (e, None),
-            Err(e) if fps > 60 => (MfEncoder::new(device, codec, w, h, 60, 20_000)?, Some(format!("{fps} fps refused: {e:#}"))),
+            Err(e) if fps > 60 => (MfEncoder::new(device, codec, w, h, 60, 20_000, true)?, Some(format!("{fps} fps refused: {e:#}"))),
             Err(e) => return Err(e),
         };
+        let mut conv = Converter::new(device, context, &src, w, h, w, h, enc.fps, enc.full_range).context("GPU colour conversion")?;
         let setup_ms = ms(started.elapsed());
         let (mut times, mut pictures, mut bytes, mut headers) = (Vec::new(), 0usize, 0usize, false);
         for i in 0..TEST_FRAMES {

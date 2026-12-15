@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 pub enum AgentCmd {
     Start(StartParams),
     Input(InputEvent),
-    /// Cumulative: the client has received every frame up to `id`.
-    Ack { id: u32 },
+    /// Cumulative: the client has received every frame up to `id`, observed
+    /// by the service at `at_us` (monotonic host clock).
+    Ack { id: u32, at_us: u64 },
     RequestKeyframe,
     SelectDisplay(u32),
     SetResolution { id: u32, width: u32, height: u32 },
@@ -25,6 +26,12 @@ pub enum AgentCmd {
     SetPath(bool),
     Unlock(String),
     SecureAttention,
+    ConfigureStream {
+        resolution: Option<(u32, u32)>,
+        scale_percent: u32,
+        max_fps: u8,
+        full_range: bool,
+    },
     Shutdown,
 }
 
@@ -104,13 +111,13 @@ pub struct Pacer {
 
 impl Pacer {
     pub fn new(max_kbps: u32) -> Pacer {
-        let max_kbps = if max_kbps == 0 { 50_000 } else { max_kbps.clamp(1_000, 200_000) };
+        let max_kbps = if max_kbps == 0 { 100_000 } else { max_kbps.clamp(1_000, 200_000) };
         Pacer {
             sent: VecDeque::new(),
             last_sent: None,
             last_acked: None,
             window: 3,
-            target_kbps: (max_kbps / 2).clamp(2_000, 10_000),
+            target_kbps: (max_kbps / 4).clamp(4_000, 15_000),
             max_kbps,
             min_kbps: 600,
             delays: VecDeque::new(),
@@ -131,10 +138,12 @@ impl Pacer {
         self.direct = direct;
         self.window = if direct { 4 } else { 3 };
         self.delays.clear();
-        // A direct path almost always carries much more than the relay:
-        // start sharp and let the delay signal back off if it can't.
+        self.rtt_base_us = 0;
+        self.high = 0;
+        // A direct path (especially LAN) carries far more than the relay:
+        // start sharp for Retina 60/120 fps and let the delay signal back off if needed.
         if direct {
-            self.target_kbps = self.target_kbps.max(25_000.min(self.max_kbps));
+            self.target_kbps = self.target_kbps.max(40_000.min(self.max_kbps));
         }
     }
 
@@ -201,10 +210,10 @@ impl Pacer {
             }
         }
         let (delay, bytes) = sample?;
-        // Remove the serialization time of this frame at the current rate.
-        let tx_us = (bytes as u64 * 8 * 1000) / self.target_kbps.max(1) as u64;
-        let queue = delay.saturating_sub(tx_us);
-        self.delays.push_back((now, queue));
+        // Track base RTT from raw send→ack delay (never subtracting an estimated
+        // serialization time before taking the minimum, which can poison base to 0
+        // on a fast link and cause false congestion backoff).
+        self.delays.push_back((now, delay));
         while let Some(&(t, _)) = self.delays.front() {
             if now.saturating_sub(t) > 8_000_000 {
                 self.delays.pop_front();
@@ -212,10 +221,14 @@ impl Pacer {
                 break;
             }
         }
-        let base = self.delays.iter().map(|d| d.1).min().unwrap_or(queue);
+        let base = self.delays.iter().map(|d| d.1).min().unwrap_or(delay);
         self.rtt_base_us = base;
-        let excess = queue.saturating_sub(base);
-        let limit = 18_000u64.max(base / 2);
+        // Grant a bounded serialization allowance for unusually large frames
+        // (keyframes, big Retina scroll frames) so they don't trip backoff on a
+        // healthy link, while real queueing still exceeds the threshold.
+        let extra_tx_us = ((bytes.saturating_sub(4_096) as u64 * 8 * 1000) / self.target_kbps.max(4_000) as u64).min(40_000);
+        let excess = delay.saturating_sub(base.saturating_add(extra_tx_us));
+        let limit = 15_000u64.max(base / 2);
         if excess > limit {
             self.high += 1;
         } else {
@@ -228,9 +241,9 @@ impl Pacer {
             let next = ((self.target_kbps as f32) * 0.8) as u32;
             return self.set_target(next);
         }
-        if excess < 8_000 && since > 200_000 {
+        if excess < 6_000 && since > 150_000 {
             self.last_change_us = now;
-            let step = (self.target_kbps / 12).max(200);
+            let step = (self.target_kbps / 8).max(400);
             return self.set_target(self.target_kbps + step);
         }
         None
@@ -312,5 +325,23 @@ mod tests {
             p.on_ack(id, t + 200_000);
         }
         assert!(p.target_kbps < high);
+    }
+
+    #[test]
+    fn fast_link_big_keyframe_does_not_poison_base() {
+        // 25 ms WAN RTT on a 100 Mbps link, starting at 10 Mbps: a 40 KB keyframe
+        // takes ~28 ms total, NOT congested. Previously tx_us (32 ms) drove base to 0
+        // and made every subsequent 25 ms frame look congested!
+        let mut p = Pacer::new(50_000);
+        let start = p.target_kbps;
+        let mut t = 0u64;
+        p.on_sent(0, t, 40_000);
+        p.on_ack(0, t + 28_000);
+        for id in 1..60u32 {
+            t += 16_667;
+            p.on_sent(id, t, 2_000);
+            p.on_ack(id, t + 25_000);
+        }
+        assert!(p.target_kbps > start, "target collapsed from {start} to {}", p.target_kbps);
     }
 }

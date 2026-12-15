@@ -111,8 +111,13 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
     private var lastError: SessionError?
     private var wakeObserver: NSObjectProtocol?
     private var keyboardObserver: NSObjectProtocol?
-    /// Last desktop size asked of the PC, and the pending request.
-    private var lastFit: CGSize?
+    /// Last desktop size, DPI scale and frame rate asked of the PC, and the pending request.
+    private struct FitSpec: Equatable {
+        let size: CGSize
+        let scalePercent: Int
+        let maxFps: Int
+    }
+    private var lastFit: FitSpec?
     private var fitWork: DispatchWorkItem?
 
     // MARK: Opening
@@ -204,7 +209,10 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
             self.counterLock.unlock()
         }
         sessionView.onSAS = { [weak self] in self?.session?.command(["sas": true]) }
-        clipboard.send = { [weak self] cmd in self?.session?.command(cmd) }
+        sessionView.onBeforePaste = { [weak self] proceed in
+            self?.clipboard.flushBeforePaste(proceed) ?? false
+        }
+        clipboard.sendItems = { [weak self] items in self?.session?.sendClipboard(items) }
 
         overlay.onCancel = { [weak self] in self?.window?.close() }
         overlay.onPassword = { [weak self] pw in self?.session?.password(pw) }
@@ -254,13 +262,15 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
             "sound": pc.sound.wire,
             "clipboard": pc.clipboard.wire,
             "max_bitrate_kbps": Prefs.maxBitrateKbps,
+            "full_range": true,
             "direct": Prefs.allowDirect,
         ]
         if let k = pc.pinnedKey { cfg["pinned_host_key"] = k }
         if let d = pc.display { cfg["display"] = d }
-        if pc.resolution == .matchMac, let size = fitSize(fullScreen: pc.startFullScreen || window?.styleMask.contains(.fullScreen) == true) {
-            cfg["resolution"] = [Int(size.width), Int(size.height)]
-            lastFit = size
+        if pc.resolution == .matchMac, let fit = fitSpec(fullScreen: pc.startFullScreen || window?.styleMask.contains(.fullScreen) == true) {
+            cfg["resolution"] = [Int(fit.size.width), Int(fit.size.height)]
+            cfg["scale_percent"] = fit.scalePercent
+            lastFit = fit
         }
         return cfg
     }
@@ -318,35 +328,70 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
 
     // MARK: Fitting the PC to this window
 
-    /// The desktop size that fills this window exactly, in points, so the PC
-    /// at 100 % looks like the Mac's own apps. In full screen it is the whole
-    /// screen below the camera housing.
-    private func fitSize(fullScreen: Bool? = nil) -> CGSize? {
+    /// The desktop pixel size and Windows DPI scale that fill this window at
+    /// native Retina sharpness (200 % on 2× Retina screens, 100 % on 1× screens),
+    /// keeping UI controls the exact same physical size as native Mac apps.
+    private func fitSpec(fullScreen: Bool? = nil) -> FitSpec? {
         guard let win = window, let screen = win.screen ?? NSScreen.main else { return nil }
-        var size: CGSize
+        var logical: CGSize
         if fullScreen ?? win.styleMask.contains(.fullScreen) {
-            size = screen.frame.size
-            size.height -= screen.safeAreaInsets.top
+            logical = screen.frame.size
+            logical.height -= screen.safeAreaInsets.top
         } else {
-            size = sessionView.bounds.size
+            logical = sessionView.bounds.size
         }
-        guard size.width >= 1, size.height >= 1 else { return nil }
+        guard logical.width >= 1, logical.height >= 1 else { return nil }
+        // Respect explicit low bandwidth caps by staying at 1× logical pixels.
+        let lowCap = Prefs.maxBitrateKbps > 0 && Prefs.maxBitrateKbps <= 10_000
+        var scale = lowCap ? 1.0 : max(1.0, screen.backingScaleFactor)
+        var pxW = logical.width * scale
+        var pxH = logical.height * scale
+        // Keep within 4K hardware encoder ceilings (3840 × 2400) while preserving
+        // physical UI proportions by scaling Windows DPI proportionally.
+        let capRatio = min(1.0, 3840.0 / pxW, 2400.0 / pxH)
+        if capRatio < 1.0 {
+            pxW *= capRatio
+            pxH *= capRatio
+            scale *= capRatio
+        }
         // Windows needs at least 640 × 480; keep the window's shape. Video sizes
-        // are even: round up, so an odd point is cropped rather than left black.
-        let grow = max(1, 640 / size.width, 480 / size.height)
+        // are even: round up, so an odd pixel is cropped rather than left black.
+        let grow = max(1.0, 640.0 / pxW, 480.0 / pxH)
         let even = { (v: CGFloat) in CGFloat((Int(v.rounded()) + 1) / 2 * 2) }
-        return CGSize(width: even(size.width * grow), height: even(size.height * grow))
+        let size = CGSize(width: even(pxW * grow), height: even(pxH * grow))
+        let scalePercent = max(100, Int((scale * 100.0).rounded()))
+        return FitSpec(size: size, scalePercent: scalePercent, maxFps: maxFps)
     }
 
-    /// Asks the PC for the size that fills this window, once it settles.
+    /// Asks the PC for the size, DPI scale and refresh rate that fill this window, once it settles.
     private func sendFit(after delay: TimeInterval = 0, force: Bool = false) {
         fitWork?.cancel()
-        guard pc.resolution == .matchMac else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let session = self.session, self.connectedOnce, let size = self.fitSize() else { return }
-            guard force || size != self.lastFit else { return }
-            self.lastFit = size
-            session.command(["set_resolution": [self.hostInfo?.activeDisplay?.id ?? 0, Int(size.width), Int(size.height)]])
+            guard let self, let session = self.session, self.connectedOnce else { return }
+            if self.pc.resolution == .matchMac {
+                guard let fit = self.fitSpec() else { return }
+                guard force || fit != self.lastFit else { return }
+                self.lastFit = fit
+                session.command([
+                    "configure_stream": [
+                        "resolution": [Int(fit.size.width), Int(fit.size.height)],
+                        "scale_percent": fit.scalePercent,
+                        "max_fps": fit.maxFps,
+                        "full_range": true,
+                    ]
+                ])
+            } else {
+                let fps = self.maxFps
+                guard force || self.lastFit?.maxFps != fps else { return }
+                self.lastFit = FitSpec(size: .zero, scalePercent: 0, maxFps: fps)
+                session.command([
+                    "configure_stream": [
+                        "scale_percent": 0,
+                        "max_fps": fps,
+                        "full_range": true,
+                    ]
+                ])
+            }
         }
         fitWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -356,6 +401,11 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
     func windowDidExitFullScreen(_ notification: Notification) { sendFit(after: 0.1) }
     func windowDidEndLiveResize(_ notification: Notification) { sendFit(after: 0.2) }
     func windowDidChangeScreen(_ notification: Notification) { sendFit(after: 0.3) }
+    func windowDidChangeBackingProperties(_ notification: Notification) { sendFit(after: 0.2) }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        let visible = window?.occlusionState.contains(.visible) ?? true
+        renderer.setOccluded(!visible && !TestMode.active)
+    }
     func windowDidResize(_ notification: Notification) {
         if window?.inLiveResize == false { sendFit(after: 0.5) }
     }
@@ -439,7 +489,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
             "path": stats.path.title,
             "encoder": stats.encoder,
             "picture": stats.resolution,
-            "asked": lastFit.map { "\(Int($0.width)) × \(Int($0.height))" } ?? "the PC's own size",
+            "asked": lastFit.map { "\(Int($0.size.width)) × \(Int($0.size.height)) (\($0.scalePercent) %)" } ?? "the PC's own size",
             "pc_screen": d.map { "\($0.name), \($0.width) × \($0.height), \($0.refresh_hz) Hz, \($0.scale_percent) %" } ?? "",
             "mac_screen_hz": maxFps,
         ])

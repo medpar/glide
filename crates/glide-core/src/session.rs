@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow, bail};
+use bytes::Bytes;
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::{debug, info, warn};
@@ -39,8 +40,8 @@ pub enum PathKind {
 #[derive(Debug)]
 pub enum Incoming {
     Msg(Msg),
-    Video(VideoHeader, Vec<u8>),
-    Audio(AudioHeader, Vec<u8>),
+    Video(VideoHeader, Bytes),
+    Audio(AudioHeader, Bytes),
     Path(PathKind),
     Closed(String),
 }
@@ -223,6 +224,20 @@ impl Session {
             return;
         }
         let wire = self.shared.sealer.seal(class::DGRAM, &[&m.encode()]);
+        // Fast path: QUIC send_datagram is lock-free and non-blocking, so send
+        // mouse moves, frame acks, and pings directly without waiting behind
+        // the writer task or control stream.
+        if let Some(d) = self.shared.current_direct() {
+            if wire.len() <= d.conn.max_datagram_size().unwrap_or(0) {
+                if d.conn.send_datagram(Bytes::from(wire)).is_ok() {
+                    return;
+                }
+                self.shared.drop_direct(&d.conn);
+                let fallback = self.shared.sealer.seal(class::DGRAM, &[&m.encode()]);
+                let _ = self.shared.out_small.send(Out::Small { wire: fallback, reliable: false });
+                return;
+            }
+        }
         let _ = self.shared.out_small.send(Out::Small { wire, reliable: false });
     }
 
@@ -245,6 +260,17 @@ impl Session {
         let mut head = Vec::with_capacity(AudioHeader::LEN);
         h.write(&mut head);
         let wire = self.shared.sealer.seal(class::AUDIO, &[&head, data]);
+        if let Some(d) = self.shared.current_direct() {
+            if wire.len() <= d.conn.max_datagram_size().unwrap_or(0) {
+                if d.conn.send_datagram(Bytes::from(wire)).is_ok() {
+                    return;
+                }
+                self.shared.drop_direct(&d.conn);
+                let fallback = self.shared.sealer.seal(class::AUDIO, &[&head, data]);
+                let _ = self.shared.out_small.send(Out::Small { wire: fallback, reliable: false });
+                return;
+            }
+        }
         let _ = self.shared.out_small.send(Out::Small { wire, reliable: false });
     }
 
@@ -329,7 +355,13 @@ impl Shared {
 
     /// Decrypt and dispatch one wire packet from any path.
     pub(crate) fn handle_wire(&self, wire: Vec<u8>) -> bool {
-        let (cls, mut body) = match self.opener.open(wire) {
+        self.handle_wire_at(wire, 0)
+    }
+
+    /// Decrypt and dispatch a wire packet starting at `offset` in `wire`,
+    /// avoiding any memmove when unwrapping length/crypto/video headers.
+    pub(crate) fn handle_wire_at(&self, wire: Vec<u8>, offset: usize) -> bool {
+        let (cls, body) = match self.opener.open_at(wire, offset) {
             Ok(v) => v,
             Err(e) => {
                 debug!("dropping packet: {e}");
@@ -355,14 +387,14 @@ impl Shared {
             }
             class::VIDEO => {
                 if let Ok((h, _)) = VideoHeader::read(&body) {
-                    body.drain(..VideoHeader::LEN);
-                    let _ = self.in_tx.send(Incoming::Video(h, body));
+                    let payload = body.slice(VideoHeader::LEN..);
+                    let _ = self.in_tx.send(Incoming::Video(h, payload));
                 }
             }
             class::AUDIO => {
                 if let Ok((h, _)) = AudioHeader::read(&body) {
-                    body.drain(..AudioHeader::LEN);
-                    let _ = self.in_tx.send(Incoming::Audio(h, body));
+                    let payload = body.slice(AudioHeader::LEN..);
+                    let _ = self.in_tx.send(Incoming::Audio(h, payload));
                 }
             }
             _ => {}
@@ -456,7 +488,7 @@ impl Shared {
                 Ok(mut s) => {
                     let _ = s.set_priority(-1 - (seq % 1_000_000_000) as i32);
                     tokio::spawn(async move {
-                        if s.write_all(&wire).await.is_ok() {
+                        if s.write_chunk(Bytes::from(wire)).await.is_ok() {
                             let _ = s.finish();
                         }
                         drop(shared_conn);
@@ -557,6 +589,15 @@ async fn relay_reader(shared: Arc<Shared>, mut rx: WsReceiver) {
     while let Some(m) = rx.recv().await {
         match m {
             WsIn::Binary(b) => {
+                // Single-packet fast path (every video frame): decrypt in place
+                // at offset 4 without memmoving the entire frame.
+                if b.len() >= 4 {
+                    let n = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
+                    if n + 4 == b.len() {
+                        let _ = shared.handle_wire_at(b, 4);
+                        continue;
+                    }
+                }
                 for wire in split_frames(b) {
                     let _ = shared.handle_wire(wire);
                 }

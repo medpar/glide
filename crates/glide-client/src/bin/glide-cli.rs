@@ -155,6 +155,8 @@ fn main() -> Result<()> {
         sound: if args.iter().any(|a| a == "--audio" || a == "--expect-audio") { SoundMode::OnThisMac } else { SoundMode::OnRemote },
         // Ask the PC to fit its desktop to this size, as the Mac app does.
         resolution: size_arg(&args, "--resolution"),
+        scale_percent: arg(&args, "--scale").and_then(|s| s.parse().ok()).unwrap_or(0),
+        full_range: args.iter().any(|a| a == "--full-range"),
         // The viewer's frame rate; a ProMotion Mac asks for 120.
         max_fps: arg(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(60),
         ..Default::default()

@@ -57,6 +57,11 @@ fn run_service() -> Result<()> {
     handle.set_service_status(status(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN, 0))?;
 
     glide_core::install_crypto_provider();
+    // 1 ms timer resolution so tokio/QUIC timers in the service process never
+    // quantize to Windows' 15.6 ms default tick.
+    unsafe {
+        windows::Win32::Media::timeBeginPeriod(1);
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let store = ConfigStore::open(&super::data_dir().join("config.json"))?;
     tracing::info!("Glide {} service started, ID {}", glide_core::VERSION, store.snapshot().host_id);
@@ -79,6 +84,9 @@ fn run_service() -> Result<()> {
     let _ = stop_rx.recv();
     host.disconnect("The PC is shutting down");
     std::thread::sleep(Duration::from_millis(400));
+    unsafe {
+        windows::Win32::Media::timeEndPeriod(1);
+    }
     handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty(), 0))?;
     Ok(())
 }

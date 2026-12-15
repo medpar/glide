@@ -25,8 +25,9 @@ connections: no open ports, no VPN, no RDP.
 
 - **Native on the Mac.** SwiftUI and AppKit, hardware video decoding drawn with Metal, and
   the PC's pointer shown as the Mac's own, so pointing never lags.
-- **Fits any screen.** The PC gets a virtual monitor the size of your window or display, at
-  100 % scale and up to 120 Hz, and follows as you resize. No black bars.
+- **Fits any screen, Retina sharp.** The PC gets a virtual monitor the exact pixel size of
+  your window or Retina display (at matching 200 % Windows DPI on Retina Macs, 100 % on 1×
+  screens) and up to 120 Hz, and follows as you resize or move between displays. No black bars.
 - **Fast.** Hardware H.264 or HEVC on the PC (Intel, AMD, NVIDIA, with OpenH264 as the
   fallback), frames paced by acknowledgements, mouse moves sent as datagrams. Input-to-picture
   latency is measured on real Windows machines in CI.

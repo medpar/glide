@@ -114,7 +114,7 @@ jobs:
       - name: Fit the PC to a Mac screen, then resize
         run: |
           $relay = $env:RELAY
-          target\release\glide-cli.exe --relay $relay --id $env:ID --password ci-unlock-1 --seconds 3 --state cli --min-frames 5 --resolution 1728x1080 --resize 1512x950 --save-frame logs\fit.bmp
+          target\release\glide-cli.exe --relay $relay --id $env:ID --password ci-unlock-1 --seconds 3 --state cli --min-frames 5 --resolution 1728x1080 --scale 200 --full-range --resize 1512x950 --save-frame logs\fit.bmp
           $code = $LASTEXITCODE
           Get-PnpDevice -Class Display | Format-Table -AutoSize Status, FriendlyName, InstanceId
           Get-PnpDevice -Class Monitor | Format-Table -AutoSize Status, FriendlyName, InstanceId

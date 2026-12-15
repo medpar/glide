@@ -25,7 +25,21 @@ enum {
 enum {
     GLIDE_FRAME_KEYFRAME = 1,
     GLIDE_FRAME_REFINE = 2,
+    GLIDE_FRAME_FULL_RANGE = 4,
 };
+
+enum {
+    GLIDE_CLIP_TEXT = 0,
+    GLIDE_CLIP_HTML = 1,
+    GLIDE_CLIP_RTF = 2,
+    GLIDE_CLIP_PNG = 3,
+};
+
+typedef struct GlideClipItem {
+    uint32_t kind;
+    const uint8_t *data;
+    size_t len;
+} GlideClipItem;
 
 enum {
     GLIDE_CODEC_H264 = 0,
@@ -68,6 +82,8 @@ void glide_text(GlideSession *s, const char *text);
 void glide_release_all(GlideSession *s);
 void glide_lock_keys(GlideSession *s, bool caps, bool num);
 void glide_command(GlideSession *s, const char *command_json);
+/* Send clipboard items directly in binary (no JSON/base64 overhead). */
+void glide_send_clipboard(GlideSession *s, const GlideClipItem *items, size_t count);
 void glide_disconnect(GlideSession *s);
 
 /* PC audio, decoded and buffered: fill `frames` samples per channel at 48 kHz.

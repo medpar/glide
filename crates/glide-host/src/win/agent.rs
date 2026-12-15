@@ -14,12 +14,70 @@ use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQue
 use windows::Win32::System::Threading::*;
 use windows::core::{PWSTR, w};
 
+/// Trailing 1-byte tag on the agent → service pipe so video/audio payloads stay
+/// at offset 0 of the received buffer (zero postcard, zero memmove).
+const PIPE_TAG_POSTCARD: u8 = 0;
+const PIPE_TAG_VIDEO: u8 = 1;
+const PIPE_TAG_AUDIO: u8 = 2;
+
+fn write_agent_event(pipe: &Pipe, ev: AgentEvent) -> Result<()> {
+    match ev {
+        AgentEvent::Video { header, data } => {
+            let mut tail = [0u8; glide_core::VideoHeader::LEN + 1];
+            tail[..glide_core::VideoHeader::LEN].copy_from_slice(&header);
+            tail[glide_core::VideoHeader::LEN] = PIPE_TAG_VIDEO;
+            pipe.write_frame_parts(&[&data, &tail])
+        }
+        AgentEvent::Audio { seq, data } => {
+            let mut tail = [0u8; 5];
+            tail[..4].copy_from_slice(&seq.to_le_bytes());
+            tail[4] = PIPE_TAG_AUDIO;
+            pipe.write_frame_parts(&[&data, &tail])
+        }
+        other => {
+            let b = postcard::to_allocvec(&other)?;
+            pipe.write_frame_parts(&[&b, &[PIPE_TAG_POSTCARD]])
+        }
+    }
+}
+
+fn decode_agent_event(mut b: Vec<u8>) -> Result<AgentEvent> {
+    let Some(tag) = b.pop() else { bail!("empty agent frame") };
+    match tag {
+        PIPE_TAG_VIDEO => {
+            let hlen = glide_core::VideoHeader::LEN;
+            if b.len() < hlen {
+                bail!("short video pipe frame");
+            }
+            let split = b.len() - hlen;
+            let mut header = [0u8; glide_core::VideoHeader::LEN];
+            header.copy_from_slice(&b[split..]);
+            b.truncate(split);
+            Ok(AgentEvent::Video { header, data: b })
+        }
+        PIPE_TAG_AUDIO => {
+            if b.len() < 4 {
+                bail!("short audio pipe frame");
+            }
+            let split = b.len() - 4;
+            let seq = u32::from_le_bytes(b[split..].try_into().unwrap());
+            b.truncate(split);
+            Ok(AgentEvent::Audio { seq, data: b })
+        }
+        PIPE_TAG_POSTCARD => Ok(postcard::from_bytes::<AgentEvent>(&b)?),
+        t => bail!("unknown agent frame tag {t}"),
+    }
+}
+
 /// Agent process entry: `glide.exe --agent <pipe>`.
 pub fn run(pipe_name: &str) -> Result<()> {
     let pipe = Arc::new(Pipe::connect(pipe_name)?);
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<AgentCmd>();
     let reader = pipe.clone();
     std::thread::Builder::new().name("agent-pipe".into()).spawn(move || {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        }
         loop {
             match reader.read_frame() {
                 Ok(b) => match postcard::from_bytes::<AgentCmd>(&b) {
@@ -39,15 +97,25 @@ pub fn run(pipe_name: &str) -> Result<()> {
             }
         }
     })?;
+    // Dedicated outbound pipe writer so the capture/encode thread never waits
+    // on pipe I/O or a large clipboard write.
+    let (out_tx, out_rx) = std::sync::mpsc::channel::<AgentEvent>();
     let writer = pipe.clone();
-    let emit: super::engine::Emit = Arc::new(move |e: AgentEvent| {
-        if let Ok(b) = postcard::to_allocvec(&e) {
-            let _ = writer.write_frame(&b);
+    std::thread::Builder::new().name("agent-pipe-out".into()).spawn(move || {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         }
+        while let Ok(ev) = out_rx.recv() {
+            if write_agent_event(&writer, ev).is_err() {
+                break;
+            }
+        }
+    })?;
+    let emit: super::engine::Emit = Arc::new(move |e: AgentEvent| {
+        let _ = out_tx.send(e);
     });
     info!("agent running in session {}", super::desktop::current_session());
-    super::engine::run(cmd_rx, emit.clone())?;
-    Ok(())
+    super::engine::run(cmd_rx, emit)
 }
 
 struct PipeSink(Arc<Pipe>);
@@ -189,8 +257,11 @@ impl Backend for AgentBackend {
         let reader = pipe.clone();
         let cache = self.last_info.clone();
         std::thread::Builder::new().name("agent-events".into()).spawn(move || {
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            }
             while let Ok(b) = reader.read_frame() {
-                match postcard::from_bytes::<AgentEvent>(&b) {
+                match decode_agent_event(b) {
                     Ok(e) => {
                         if let AgentEvent::HostInfo(i) = &e {
                             *cache.lock().unwrap() = Some(i.clone());

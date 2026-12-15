@@ -31,10 +31,17 @@ impl AudioStream {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let spawned = std::thread::Builder::new().name("audio".into()).spawn(move || {
-            unsafe {
+            let mut mm_task = 0u32;
+            let mm_handle = unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            let Some(mut enc) = Encoder::new(128_000) else { return };
+                windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut mm_task).ok()
+            };
+            let Some(mut enc) = Encoder::new(128_000) else {
+                if let Some(h) = mm_handle {
+                    unsafe { let _ = windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(h); }
+                }
+                return;
+            };
             let mut seq = 0u32;
             let mut last_error = String::new();
             let mut backoff = Duration::from_secs(2);

@@ -1408,10 +1408,11 @@ dependencies = [
 
 [[package]]
 name = "glide-client"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bytes",
  "glide-core",
  "openh264",
  "png",
@@ -1424,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "glide-core"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1444,6 +1445,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "snow",
+ "socket2",
  "spake2",
  "thiserror 2.0.21",
  "tokio",
@@ -1455,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "glide-host"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1487,7 +1489,7 @@ dependencies = [
 
 [[package]]
 name = "glide-tools"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -486,24 +486,54 @@ struct DpiScaleSet {
     rel: i32,
 }
 
-/// Text and controls at 100 %, like on the Mac's own screen. Scale steps are
-/// relative to the recommended one; the lowest is 100 %.
-fn set_scale_100(p: &DISPLAYCONFIG_PATH_INFO) {
+/// Windows DPI scale ladder; index 0 (100 %) sits at `min_rel` relative to
+/// Windows' recommended scale for the display.
+const DPI_STEPS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+fn dpi_step_index(target_percent: u32) -> i32 {
+    let target = if target_percent < 100 { 100 } else { target_percent };
+    DPI_STEPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, v)| v.abs_diff(target))
+        .map(|(i, _)| i as i32)
+        .unwrap_or(0)
+}
+
+/// Sets the virtual display's Windows DPI scale (e.g. 100 % for 1× screens,
+/// 200 % for Retina Macs so text renders natively at 1:1 physical pixels).
+fn set_scale(p: &DISPLAYCONFIG_PATH_INFO, target_percent: u32) {
     let (adapter, id) = (p.sourceInfo.adapterId, p.sourceInfo.id);
     let mut get = DpiScaleGet { header: header::<DpiScaleGet>(-3, adapter, id), min_rel: 0, cur_rel: 0, max_rel: 0 };
     if unsafe { DisplayConfigGetDeviceInfo(&mut get.header) } != 0 {
         return;
     }
-    if get.cur_rel != get.min_rel {
-        let set = DpiScaleSet { header: header::<DpiScaleSet>(-4, adapter, id), rel: get.min_rel };
+    let idx = dpi_step_index(target_percent);
+    let desired = (get.min_rel + idx).clamp(get.min_rel, get.max_rel);
+    if get.cur_rel != desired {
+        let set = DpiScaleSet { header: header::<DpiScaleSet>(-4, adapter, id), rel: desired };
         let r = unsafe { DisplayConfigSetDeviceInfo(&set.header) };
-        info!("virtual display scale set to 100% ({})", if r == 0 { "ok" } else { "refused" });
+        let actual_idx = (desired - get.min_rel).clamp(0, (DPI_STEPS.len() - 1) as i32) as usize;
+        info!(
+            "virtual display scale set to {}% (requested {}%): {}",
+            DPI_STEPS[actual_idx],
+            target_percent.max(100),
+            if r == 0 { "ok" } else { "refused" }
+        );
     }
 }
 
-/// Shows the PC's desktop on a virtual monitor of exactly `w`×`h` at `hz` and
-/// turns the PC's own screens off. Returns the virtual monitor's GDI name.
-pub fn show(w: u32, h: u32, hz: u32) -> Result<String> {
+/// Updates DPI scale on the already-active virtual display without changing mode.
+pub fn set_active_scale(target_percent: u32) -> bool {
+    let Some(active) = virtual_path(QDC_ONLY_ACTIVE_PATHS) else { return false };
+    set_scale(&active, target_percent);
+    true
+}
+
+/// Shows the PC's desktop on a virtual monitor of exactly `w`×`h` at `hz` with
+/// `scale_percent` Windows DPI scaling and turns the PC's own screens off.
+/// Returns the virtual monitor's GDI name.
+pub fn show(w: u32, h: u32, hz: u32, scale_percent: u32) -> Result<String> {
     let dev = Device::find().context("the virtual display driver is not installed")?;
     let mut wanted = vec![(w, h)];
     if let Ok(xml) = std::fs::read_to_string(settings_path()) {
@@ -550,9 +580,9 @@ pub fn show(w: u32, h: u32, hz: u32) -> Result<String> {
     if !super::display::set_exact(&name, w, h, hz) {
         warn!("virtual display: {w}x{h} not accepted");
     }
-    set_scale_100(&active);
+    set_scale(&active, scale_percent);
     let now_hz = super::display::current_hz(&name).unwrap_or(0);
-    info!("virtual display on: {name} at {w}x{h}, {now_hz} Hz");
+    info!("virtual display on: {name} at {w}x{h}, {now_hz} Hz, scale {}%", scale_percent.max(100));
     let _ = reg_set(STATE_KEY, "DisplayWorked", &format!("{w}x{h} at {now_hz} Hz"));
     Ok(name)
 }

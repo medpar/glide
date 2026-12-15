@@ -199,6 +199,7 @@ impl Host {
 
         let mut link: Option<EngineLink> = None;
         let mut start: Option<StartParams> = None;
+        let mut stream_cfg: Option<(Option<(u32, u32)>, u32, u8, bool)> = None;
         let mut reopen_at: Option<tokio::time::Instant> = None;
         let mut direct = false;
         let reason = loop {
@@ -223,10 +224,22 @@ impl Host {
                     Some(Incoming::Msg(m)) => {
                         let cmd = match m {
                             Msg::Input(e) => Some(AgentCmd::Input(e)),
-                            Msg::FrameAck { id } => Some(AgentCmd::Ack { id }),
+                            Msg::FrameAck { id } => Some(AgentCmd::Ack { id, at_us: now_us() }),
                             Msg::Ping { t_us } => {
                                 session.send_dgram(&Msg::Pong { t_us, host_us: now_us() });
                                 None
+                            }
+                            Msg::ConfigureStream { resolution, scale_percent, max_fps, full_range } => {
+                                stream_cfg = Some((resolution, scale_percent, max_fps, full_range));
+                                if let Some(s) = &mut start {
+                                    if resolution.is_some() {
+                                        s.resolution = resolution;
+                                    }
+                                    if max_fps > 0 {
+                                        s.max_fps = max_fps;
+                                    }
+                                }
+                                Some(AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range })
                             }
                             Msg::Start(p) => {
                                 start = Some(p.clone());
@@ -241,6 +254,9 @@ impl Host {
                                 }
                                 if let Some(l) = &link {
                                     l.cmd.send(AgentCmd::SetPath(direct));
+                                    if let Some((resolution, scale_percent, max_fps, full_range)) = stream_cfg {
+                                        l.cmd.send(AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range });
+                                    }
                                 }
                                 Some(AgentCmd::Start(p))
                             }
@@ -273,7 +289,10 @@ impl Host {
                     Some(Incoming::Path(p)) => {
                         direct = p != PathKind::Relay;
                         info!("path is now {p:?}");
-                        if let Some(l) = &link { l.cmd.send(AgentCmd::SetPath(direct)); }
+                        if let Some(l) = &link {
+                            l.cmd.send(AgentCmd::SetPath(direct));
+                            l.cmd.send(AgentCmd::RequestKeyframe);
+                        }
                         let name = match p { PathKind::Relay => "relay", PathKind::Direct => "direct", PathKind::DirectLan => "lan" };
                         self.status.send_modify(|s| if let Some(ss) = &mut s.session { ss.path = name.into(); });
                     }
@@ -311,6 +330,9 @@ impl Host {
                         match self.backend.open() {
                             Ok(l) => {
                                 l.cmd.send(AgentCmd::SetPath(direct));
+                                if let Some((resolution, scale_percent, max_fps, full_range)) = stream_cfg {
+                                    l.cmd.send(AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range });
+                                }
                                 l.cmd.send(AgentCmd::Start(p));
                                 link = Some(l);
                                 session.send(&Msg::HostInfo(self.backend.host_info()));

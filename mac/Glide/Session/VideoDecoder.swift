@@ -1,13 +1,15 @@
 import CoreMedia
-import QuartzCore
 import Foundation
 import GlideCore
+import QuartzCore
 import VideoToolbox
 
 /// A decoded frame handed to the renderer.
 struct DecodedFrame {
     let pixelBuffer: CVPixelBuffer
     let frameID: UInt32
+    /// Whether the decoded YUV planes carry full-range BT.709 (0..255).
+    let fullRange: Bool
     /// Host capture → arrival on this Mac, in ms (nil while unknown).
     let networkLatencyMs: Double?
     /// Arrival time (CACurrentMediaTime).
@@ -32,13 +34,17 @@ final class VideoDecoder {
 
     static var hevcSupported: Bool { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
 
-    /// Called on a network thread; copies what it needs and decodes on the decode queue.
+    /// Called on a network thread; packs Annex-B NALs straight into a single
+    /// AVCC CMBlockBuffer (single copy) and decodes on the decode queue.
     func submit(_ info: GlideVideoInfo, _ data: UnsafeBufferPointer<UInt8>) {
         let arrival = CACurrentMediaTime()
         let isH264 = info.codec == UInt32(GLIDE_CODEC_H264)
+        let fullRange = info.flags & UInt32(GLIDE_FRAME_FULL_RANGE) != 0
         var params: [Data] = []
-        var avcc = Data(capacity: data.count + 16)
+        var slices: [UnsafeBufferPointer<UInt8>] = []
+        var totalLen = 0
         var isKey = info.flags & UInt32(GLIDE_FRAME_KEYFRAME) != 0
+
         for nal in VideoDecoder.nalUnits(data) {
             guard let first = nal.first else { continue }
             if isH264 {
@@ -48,7 +54,8 @@ final class VideoDecoder {
                 case 9, 6, 12: continue // AUD, SEI, filler
                 default:
                     if t == 5 { isKey = true }
-                    VideoDecoder.appendLengthPrefixed(&avcc, nal)
+                    slices.append(nal)
+                    totalLen += 4 + nal.count
                 }
             } else {
                 let t = (first >> 1) & 0x3F
@@ -57,15 +64,28 @@ final class VideoDecoder {
                 case 35, 39, 40, 38: continue // AUD, SEI, filler
                 default:
                     if (16...21).contains(t) { isKey = true }
-                    VideoDecoder.appendLengthPrefixed(&avcc, nal)
+                    slices.append(nal)
+                    totalLen += 4 + nal.count
                 }
             }
         }
+
+        let block = totalLen > 0 ? VideoDecoder.makeBlockBuffer(slices: slices, totalLength: totalLen) : nil
         let latency: Double? = info.latency_us >= 0 ? Double(info.latency_us) / 1000 : nil
         let frameID = info.frame_id
         let codec = info.codec
         queue.async { [weak self] in
-            self?.decode(avcc: avcc, params: params, isKey: isKey, codec: codec, frameID: frameID, latency: latency, arrival: arrival)
+            self?.decode(
+                block: block,
+                length: totalLen,
+                params: params,
+                isKey: isKey,
+                fullRange: fullRange,
+                codec: codec,
+                frameID: frameID,
+                latency: latency,
+                arrival: arrival
+            )
         }
     }
 
@@ -99,7 +119,17 @@ final class VideoDecoder {
         onNeedKeyframe?()
     }
 
-    private func decode(avcc: Data, params: [Data], isKey: Bool, codec: UInt32, frameID: UInt32, latency: Double?, arrival: CFTimeInterval) {
+    private func decode(
+        block: CMBlockBuffer?,
+        length: Int,
+        params: [Data],
+        isKey: Bool,
+        fullRange: Bool,
+        codec: UInt32,
+        frameID: UInt32,
+        latency: Double?,
+        arrival: CFTimeInterval
+    ) {
         if codec != self.codec {
             invalidate()
             self.codec = codec
@@ -122,7 +152,7 @@ final class VideoDecoder {
             requestKeyframe()
             return
         }
-        guard let format, !avcc.isEmpty else {
+        guard let format, let block, length > 0 else {
             requestKeyframe()
             return
         }
@@ -130,12 +160,26 @@ final class VideoDecoder {
             requestKeyframe()
             return
         }
-        guard let sample = makeSample(avcc, format: format) else { return }
+        var sample: CMSampleBuffer?
+        var size = length
+        guard CMSampleBufferCreateReady(
+            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 0,
+            sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr,
+            let sample
+        else { return }
+
         waitingForKeyframe = false
         let status = VTDecompressionSessionDecodeFrame(session!, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { [weak self] status, _, image, _, _ in
             guard let self else { return }
             if status == noErr, let image {
-                self.onFrame?(DecodedFrame(pixelBuffer: image, frameID: frameID, networkLatencyMs: latency, arrival: arrival, decoded: CACurrentMediaTime()))
+                self.onFrame?(DecodedFrame(
+                    pixelBuffer: image,
+                    frameID: frameID,
+                    fullRange: fullRange,
+                    networkLatencyMs: latency,
+                    arrival: arrival,
+                    decoded: CACurrentMediaTime()
+                ))
             } else if status != noErr {
                 self.waitingForKeyframe = true
                 self.requestKeyframe()
@@ -152,8 +196,15 @@ final class VideoDecoder {
 
     private func createSession(_ format: CMVideoFormatDescription) -> Bool {
         let spec: [CFString: Any] = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true]
+        // Match the pixel buffer's declared range to the SPS VUI so VideoToolbox
+        // outputs raw decoded planes without any hidden range conversion; the
+        // Metal shader applies the exact BT.709 matrix from `DecodedFrame.fullRange`.
+        let spsFullRange = (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo) as? Bool) == true
+        let pixFmt = spsFullRange
+            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let attrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: pixFmt,
             kCVPixelBufferMetalCompatibilityKey: true,
             kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any](),
         ]
@@ -163,6 +214,7 @@ final class VideoDecoder {
             imageBufferAttributes: attrs as CFDictionary, outputCallback: nil, decompressionSessionOut: &s)
         guard st == noErr, let s else { return false }
         VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_MaximizePowerEfficiency, value: kCFBooleanFalse)
         session = s
         return true
     }
@@ -193,28 +245,34 @@ final class VideoDecoder {
         return status == noErr ? fmt : nil
     }
 
-    private func makeSample(_ data: Data, format: CMVideoFormatDescription) -> CMSampleBuffer? {
+    private static func makeBlockBuffer(slices: [UnsafeBufferPointer<UInt8>], totalLength: Int) -> CMBlockBuffer? {
         var block: CMBlockBuffer?
-        let len = data.count
         guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: len, blockAllocator: nil, customBlockSource: nil,
-            offsetToData: 0, dataLength: len, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
-            let block else { return nil }
-        let ok = data.withUnsafeBytes { raw in
-            CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: len) == noErr
-        }
-        guard ok else { return nil }
-        var sample: CMSampleBuffer?
-        var size = len
-        guard CMSampleBufferCreateReady(
-            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 0,
-            sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr
+            allocator: nil, memoryBlock: nil, blockLength: totalLength, blockAllocator: nil, customBlockSource: nil,
+            offsetToData: 0, dataLength: totalLength, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
+            let block
         else { return nil }
-        return sample
+        var dstRaw: UnsafeMutablePointer<Int8>?
+        var dstLen = 0
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &dstLen, dataPointerOut: &dstRaw) == noErr,
+              let dstRaw, dstLen >= totalLength
+        else { return nil }
+        var dst = UnsafeMutableRawPointer(dstRaw)
+        for nal in slices {
+            var beLen = UInt32(nal.count).bigEndian
+            memcpy(dst, &beLen, 4)
+            dst = dst.advanced(by: 4)
+            if let src = nal.baseAddress, nal.count > 0 {
+                memcpy(dst, src, nal.count)
+                dst = dst.advanced(by: nal.count)
+            }
+        }
+        return block
     }
 
     // MARK: Annex-B parsing
 
+    /// Fast Annex-B NAL scanner using libc `memchr` to jump straight to 0x00 bytes.
     static func nalUnits(_ buf: UnsafeBufferPointer<UInt8>) -> [UnsafeBufferPointer<UInt8>] {
         var out: [UnsafeBufferPointer<UInt8>] = []
         let n = buf.count
@@ -222,27 +280,23 @@ final class VideoDecoder {
         var i = 0
         var start = -1
         while i + 2 < n {
-            if buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1 {
+            guard let zeroPtr = memchr(base + i, 0, n - 2 - i) else { break }
+            let pos = UnsafePointer(zeroPtr.assumingMemoryBound(to: UInt8.self)) - base
+            if base[pos + 1] == 0 && base[pos + 2] == 1 {
                 if start >= 0 {
-                    var end = i
-                    if end > start && buf[end - 1] == 0 { end -= 1 }
+                    var end = pos
+                    if end > start && base[end - 1] == 0 { end -= 1 }
                     if end > start { out.append(UnsafeBufferPointer(start: base + start, count: end - start)) }
                 }
-                i += 3
+                i = pos + 3
                 start = i
             } else {
-                i += 1
+                i = pos + 1
             }
         }
         if start >= 0 && start < n {
             out.append(UnsafeBufferPointer(start: base + start, count: n - start))
         }
         return out
-    }
-
-    static func appendLengthPrefixed(_ out: inout Data, _ nal: UnsafeBufferPointer<UInt8>) {
-        var len = UInt32(nal.count).bigEndian
-        withUnsafeBytes(of: &len) { out.append(contentsOf: $0) }
-        out.append(nal)
     }
 }

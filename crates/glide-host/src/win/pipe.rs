@@ -208,11 +208,31 @@ impl Pipe {
     }
 
     pub fn write_frame(&self, data: &[u8]) -> Result<()> {
+        self.write_frame_parts(&[data])
+    }
+
+    /// Writes a length-prefixed frame from multiple slices. Small frames are
+    /// coalesced into a single WriteFile; large payloads (video frames, big
+    /// clipboards) are written straight from the caller's slices without copying.
+    pub fn write_frame_parts(&self, parts: &[&[u8]]) -> Result<()> {
         let _g = self.write_lock.lock().unwrap();
-        let mut buf = Vec::with_capacity(4 + data.len());
-        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        buf.extend_from_slice(data);
-        self.write_all(&buf)
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let len_bytes = (total as u32).to_le_bytes();
+        if total <= 4096 {
+            let mut buf = Vec::with_capacity(4 + total);
+            buf.extend_from_slice(&len_bytes);
+            for p in parts {
+                buf.extend_from_slice(p);
+            }
+            return self.write_all(&buf);
+        }
+        self.write_all(&len_bytes)?;
+        for p in parts {
+            if !p.is_empty() {
+                self.write_all(p)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn disconnect(&self) {

@@ -19,6 +19,11 @@ final class SessionView: NSView {
         }
     }
     var onSAS: (() -> Void)?
+    /// Called before ⌘V / Ctrl+V so a brand-new Mac screenshot is flushed first.
+    /// Returns true if the paste was deferred (caller should swallow this V event).
+    var onBeforePaste: ((@escaping () -> Void) -> Bool)?
+
+    private var swallowPasteUp = false
 
     private var cursorImages: [UInt64: CursorImage] = [:]
     private var cursors: [UInt64: NSCursor] = [:]
@@ -299,15 +304,44 @@ final class SessionView: NSView {
                 keyboard.cmdTaken()
                 return false
             }
+            if isPasteShortcut(e), let onBeforePaste {
+                let deferred = onBeforePaste { [weak self] in
+                    guard let self, self.inputEnabled, let session = self.session else { return }
+                    let ctrlDown = self.keyboard.down.contains(0x1D)
+                    if !ctrlDown { session.key(0x1D, down: true) }
+                    session.key(0x2F, down: true)
+                    session.key(0x2F, down: false)
+                    if !ctrlDown { session.key(0x1D, down: false) }
+                }
+                if deferred {
+                    send(keyboard.syncModifiers(e.modifierFlags))
+                    keyboard.cmdTaken()
+                    swallowPasteUp = true
+                    return true
+                }
+            }
             send(keyboard.keyDown(e))
             return true
         case .keyUp:
             if isReserved(e) { return false }
+            if swallowPasteUp && Int(e.keyCode) == kVK_ANSI_V {
+                swallowPasteUp = false
+                return true
+            }
             send(keyboard.keyUp(e))
             return true
         default:
             return false
         }
+    }
+
+    private func isPasteShortcut(_ e: NSEvent) -> Bool {
+        guard Int(e.keyCode) == kVK_ANSI_V, !e.isARepeat else { return false }
+        let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if keyboard.mode == .mac {
+            return f == .command
+        }
+        return f == .control
     }
 
     private func send(_ outputs: [KeyboardMapper.Output]) {
