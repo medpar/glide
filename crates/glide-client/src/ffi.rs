@@ -4,6 +4,8 @@
 //! callback is running or will run again.
 
 use crate::client::{self, Cmd, ConnectConfig, Event};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD as B64_STD, STANDARD_NO_PAD as B64_STD_NP, URL_SAFE as B64_URL, URL_SAFE_NO_PAD as B64_URL_NP};
 use glide_core::crypto::{Identity, b64};
 use glide_core::*;
 use serde_json::json;
@@ -102,10 +104,33 @@ fn emit(cbs: &RwLock<Option<GlideCallbacks>>, kind: u32, value: serde_json::Valu
     }
 }
 
+#[repr(C)]
+pub struct GlideClipItem {
+    pub kind: u32,
+    pub data: *const u8,
+    pub len: usize,
+}
+
+pub const CLIP_TEXT: u32 = 0;
+pub const CLIP_HTML: u32 = 1;
+pub const CLIP_RTF: u32 = 2;
+pub const CLIP_PNG: u32 = 3;
+
+fn decode_clip_b64(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    B64_STD
+        .decode(s)
+        .or_else(|_| B64_STD_NP.decode(s))
+        .or_else(|_| B64_URL.decode(s))
+        .or_else(|_| B64_URL_NP.decode(s))
+        .ok()
+}
+
 fn clip_json(items: &[ClipItem]) -> serde_json::Value {
+    // Standard base64 with padding matches Foundation's Data(base64Encoded:).
     json!({ "items": items.iter().map(|i| json!({
         "kind": format!("{:?}", i.kind).to_lowercase(),
-        "data": b64(&i.data),
+        "data": B64_STD.encode(&i.data),
     })).collect::<Vec<_>>() })
 }
 
@@ -290,7 +315,7 @@ pub unsafe extern "C" fn glide_command(s: *mut GlideSession, command_json: *cons
         send(Msg::RequestKeyframe);
     }
     if let Some(items) = v.get("clipboard").and_then(|x| x.as_array()) {
-        let items = items
+        let items: Vec<ClipItem> = items
             .iter()
             .filter_map(|i| {
                 let kind = match i.get("kind")?.as_str()? {
@@ -300,11 +325,13 @@ pub unsafe extern "C" fn glide_command(s: *mut GlideSession, command_json: *cons
                     "png" => ClipKind::Png,
                     _ => return None,
                 };
-                let data = glide_core::crypto::unb64(i.get("data")?.as_str()?).ok()?;
+                let data = decode_clip_b64(i.get("data")?.as_str()?)?;
                 Some(ClipItem { kind, data })
             })
             .collect();
-        send(Msg::Clipboard { items });
+        if !items.is_empty() {
+            send(Msg::Clipboard { items });
+        }
     }
     if let Some(secret) = v.get("unlock").and_then(|x| x.as_str()) {
         send(Msg::Unlock { secret: secret.to_string() });
@@ -332,6 +359,47 @@ pub unsafe extern "C" fn glide_command(s: *mut GlideSession, command_json: *cons
     }
     if let Some(kbps) = v.get("max_bitrate").and_then(|x| x.as_u64()) {
         send(Msg::SetMaxBitrate { kbps: kbps as u32 });
+    }
+    if let Some(cfg) = v.get("configure_stream").and_then(|x| x.as_object()) {
+        let resolution = cfg.get("resolution").and_then(|x| x.as_array()).and_then(|a| {
+            if let [w, h] = a.as_slice() {
+                Some((w.as_u64()? as u32, h.as_u64()? as u32))
+            } else {
+                None
+            }
+        });
+        let scale_percent = cfg.get("scale_percent").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let max_fps = cfg.get("max_fps").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+        let full_range = cfg.get("full_range").and_then(|x| x.as_bool()).unwrap_or(false);
+        send(Msg::ConfigureStream { resolution, scale_percent, max_fps, full_range });
+    }
+}
+
+/// Send clipboard items straight in binary (no JSON/base64 copies).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glide_send_clipboard(s: *mut GlideSession, items: *const GlideClipItem, count: usize) {
+    let Some(s) = (unsafe { session(s) }) else { return };
+    if items.is_null() || count == 0 {
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(items, count) };
+    let mut out = Vec::with_capacity(count);
+    for item in slice {
+        if item.data.is_null() || item.len == 0 {
+            continue;
+        }
+        let kind = match item.kind {
+            CLIP_TEXT => ClipKind::Text,
+            CLIP_HTML => ClipKind::Html,
+            CLIP_RTF => ClipKind::Rtf,
+            CLIP_PNG => ClipKind::Png,
+            _ => continue,
+        };
+        let data = unsafe { std::slice::from_raw_parts(item.data, item.len) }.to_vec();
+        out.push(ClipItem { kind, data });
+    }
+    if !out.is_empty() {
+        s.handle.send(Cmd::Msg(Msg::Clipboard { items: out }));
     }
 }
 
@@ -431,4 +499,28 @@ pub extern "C" fn glide_version() -> *const c_char {
 pub extern "C" fn glide_default_relay() -> *const c_char {
     static V: OnceLock<CString> = OnceLock::new();
     V.get_or_init(|| CString::new(DEFAULT_RELAY).unwrap()).as_ptr()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_base64_accepts_standard_and_urlsafe() {
+        // Binary bytes whose standard base64 contains '+', '/', and '=' padding
+        // (including PNG signature and 0xFB/0xFF bytes).
+        let raw: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFB, 0xFF, 0xFE, 0x3E, 0x3F];
+        let std_b64 = B64_STD.encode(&raw);
+        assert!(std_b64.contains('+') || std_b64.contains('/') || std_b64.contains('='));
+        assert_eq!(decode_clip_b64(&std_b64).as_deref(), Some(raw.as_slice()));
+        let url_b64 = b64(&raw);
+        assert_eq!(decode_clip_b64(&url_b64).as_deref(), Some(raw.as_slice()));
+
+        // clip_json must emit standard base64 with '=' padding for Foundation Data(base64Encoded:).
+        let j = clip_json(&[ClipItem { kind: ClipKind::Png, data: raw.clone() }]);
+        let encoded = j["items"][0]["data"].as_str().unwrap();
+        assert_eq!(encoded, std_b64);
+        assert_eq!(encoded.len() % 4, 0);
+        assert!(!encoded.contains('-') && !encoded.contains('_'));
+    }
 }

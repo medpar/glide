@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/glide-core", "crates/glide-client", "crates/glide-host", "crates/glide-tools"]
 
 [workspace.package]
-version = "1.1.2"
+version = "1.2.0"
 edition = "2024"
 license = "LicenseRef-Proprietary"
 publish = false

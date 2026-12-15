@@ -49,40 +49,51 @@ system proxy settings, proxy authentication and the Windows certificate store.
   agent process, which runs as SYSTEM on the active console session. It follows the
   input desktop, so the lock screen, UAC prompts and Ctrl+Alt+Del screens are visible
   and usable.
-* **Encode**: BGRA → NV12 on the GPU (D3D11 video processor), then the Media
-  Foundation hardware encoder (Intel Quick Sync, AMD, NVIDIA) in low-latency CBR,
-  no B-frames, on-demand keyframes. OpenH264 is the fallback. HEVC is used when both
-  ends support it.
-* **Frame rate**: the Mac asks for its screen's rate. On a ProMotion screen the
-  virtual monitor runs at 120 Hz and up to 120 frames a second follow (113 measured
-  on a CI PC at 800×600, where encoding is in software; 60 at 60 Hz). A hardware
-  encoder that refuses 120 is used at 60.
+* **Encode**: BGRA → NV12 (full-range BT.709 when supported by both ends, studio
+  range otherwise) on the GPU (D3D11 video processor), then the Media Foundation
+  hardware encoder (Intel Quick Sync, AMD, NVIDIA) in low-latency CBR with
+  real-time speed tuning (`QualityVsSpeed = 30`, MinQP 10, MaxQP 32, no B-frames,
+  on-demand keyframes). OpenH264 is the fallback. HEVC is used by default when
+  both ends support it. The capture and input threads run at elevated MMCSS /
+  real-time priority, and encoded frames cross the agent→service pipe in raw
+  binary without extra copies.
+* **Frame rate**: the Mac asks for its screen's rate (and updates it dynamically
+  when moved between 60 Hz and 120 Hz ProMotion screens). On a ProMotion screen
+  the virtual monitor runs at 120 Hz and up to 120 frames a second follow. A
+  hardware encoder that refuses 120 is used at 60.
 * **Only changes are sent**: an idle desktop sends nothing, then three refinement
-  frames (at 150 ms, 450 ms and 1.2 s) sharpen the last image.
-* **Fitting the Mac's window**: the Mac asks for the size of its window (the whole
-  screen in full screen, below the camera housing). The host shows the desktop on
-  a virtual monitor of exactly that size (Virtual Display Driver, MIT, signed by
-  SignPath; see `crates/glide-host/driver`), at 100 % scale, and the PC's own
-  screens go dark until 3 s after the Mac leaves. New sizes are added to the
+  frames (at 120 ms, 400 ms and 1 s) sharpen the last image.
+* **Fitting the Mac's window (Retina HiDPI)**: the Mac asks for its window's
+  native pixel size (below the camera housing in full screen) and matching
+  Windows DPI scale (200 % on 2× Retina Macs, 100 % on 1× displays, capped at
+  3840 × 2400 with proportional DPI on 5K/6K screens). The host shows the
+  desktop on a virtual monitor of exactly that size (Virtual Display Driver,
+  MIT, signed by SignPath; see `crates/glide-host/driver`), and the PC's own
+  screens go dark until 3 s after the Mac leaves. Software-only hosts (no GPU)
+  step down to 1× at 100 % so motion stays fast. New sizes are added to the
   driver's list, which needs a restart of the virtual device (about a second).
   Without the driver the PC's own screen switches to its largest mode of the same
   shape. Video sizes are even, so the Mac asks for the next even size and crops
-  the odd point rather than leave a black line; it draws the picture at a whole
+  the odd pixel rather than leave a black line; it draws the picture at a whole
   scale on whole pixels.
 * **Lid closed**: the service sets the lid action to "do nothing" (the previous
   setting is restored on uninstall) and holds a system-required power request, so
   the PC stays reachable; with no screen on, the virtual monitor is the picture.
-* **Order**: each frame travels on its own QUIC stream and ranks below the frame
-  before it, so frames finish in order. A frame that still arrives early waits a
-  few round trips for the one before it; only a frame that never comes costs a
-  keyframe.
-* **Pacing**: the client acknowledges each frame. The host keeps about one round
-  trip of frames in flight and lowers the bitrate when acknowledgements show
-  queueing, so latency stays low instead of buffering.
-* **Mac**: Annex-B → AVCC, VideoToolbox hardware decode to IOSurface-backed NV12,
-  then a Metal pass (Catmull-Rom when enlarging, box filter when shrinking, BT.709 →
-  sRGB) into a `CAMetalLayer` with two drawables, always showing the newest frame.
-  Decode plus draw takes about 4 ms.
+* **Order**: each frame travels on its own QUIC stream (with 256 KiB initial
+  window, 2 ms max ACK delay, 4 MiB OS UDP buffers, and `send_fairness(false)`)
+  and ranks below the frame before it, so frames finish in order. A frame that
+  still arrives early waits a few round trips for the one before it; only a frame
+  that never comes costs a keyframe.
+* **Pacing**: the client acknowledges each frame directly as a QUIC datagram. The
+  host timestamps acknowledgements on network arrival, keeps about one round trip
+  of frames in flight, and adapts bitrate up to 100 Mbps on uncongested LAN links
+  while backing off when acknowledgements show queueing.
+* **Mac**: single-copy Annex-B → AVCC `CMBlockBuffer`, VideoToolbox hardware
+  decode (`RealTime = true`, `MaximizePowerEfficiency = false`) to IOSurface-backed
+  NV12, then a Metal pass (exact 1:1 pixel alignment at native Retina, Catmull-Rom
+  when enlarging, box filter when shrinking, MPEG-2 left-sited chroma alignment,
+  full-range or studio BT.709 → sRGB) into a `CAMetalLayer` with two drawables,
+  always showing the newest frame. Decode plus draw takes a few milliseconds.
 
 ## Input
 
@@ -132,12 +143,15 @@ system proxy settings, proxy authentication and the Windows certificate store.
 
 ## Clipboard and sound
 
-* Clipboard: text, HTML, RTF and pictures both ways, checked every 250 ms; concealed
-  (password manager) items are never sent. Pictures travel as PNG. The PC also offers
-  them as a bitmap (CF_DIB), which Word and most Windows apps paste, and makes PNG of
-  a clipboard that only has a bitmap. A picture file copied in Finder goes as the
-  picture. A clipboard of more than 30 MiB isn't sent: the relay takes messages of
-  up to 32 MiB.
+* Clipboard: text, HTML, RTF and pictures both ways, checked every 100 ms and
+  flushed right before ⌘V / Ctrl+V so a fresh screenshot always pastes on the
+  first try; concealed (password manager) items are never sent. Mac → PC items
+  cross FFI in binary without JSON/base64 copies. Pictures travel as PNG. The PC
+  offers them as `PNG`, `CF_DIBV5` (preserving alpha, sRGB and DPI) and `CF_DIB`
+  (bottom-up BGRX laid on white), which Word and all Windows apps paste, and
+  converts `CF_DIBV5` / `CF_DIB` back to PNG when a Windows app only offers a
+  bitmap. A picture file copied in Finder goes as the picture. A clipboard of
+  more than 30 MiB isn't sent: the relay takes messages of up to 32 MiB.
 * Sound: WASAPI loopback of the PC's default output, 48 kHz stereo, Opus in 10 ms
   packets (a pure-Rust libopus build), a 30–120 ms jitter buffer on the Mac and
   `AVAudioEngine` for output.

@@ -19,6 +19,7 @@ final class Renderer {
     private var pending: DecodedFrame?
     private var lastFrame: DecodedFrame?
     private var drawableSize = CGSize(width: 16, height: 16)
+    private var occluded = false
     private var running = true
     private let signal = DispatchSemaphore(value: 0)
     private var thread: Thread?
@@ -88,9 +89,25 @@ final class Renderer {
         signal.signal()
     }
 
+    /// Main thread: avoid blocking for 1 s inside `nextDrawable()` while minimized or hidden.
+    func setOccluded(_ isOccluded: Bool) {
+        lock.lock()
+        let wasOccluded = occluded
+        occluded = isOccluded
+        if wasOccluded && !isOccluded && pending == nil { pending = lastFrame }
+        let wake = wasOccluded && !isOccluded && pending != nil
+        lock.unlock()
+        if wake { signal.signal() }
+    }
+
     /// Any thread.
     func submit(_ frame: DecodedFrame) {
         lock.lock()
+        if occluded {
+            lastFrame = frame
+            lock.unlock()
+            return
+        }
         if pending != nil { supersededFrames += 1 }
         pending = frame
         lock.unlock()
@@ -103,7 +120,7 @@ final class Renderer {
         lock.lock()
         let changed = s != drawableSize
         drawableSize = s
-        if changed && pending == nil { pending = lastFrame }
+        if changed && pending == nil && !occluded { pending = lastFrame }
         lock.unlock()
         if changed { signal.signal() }
     }
@@ -123,7 +140,7 @@ final class Renderer {
                 lock.unlock()
                 return
             }
-            let ready = pending != nil
+            let ready = pending != nil && !occluded
             let size = drawableSize
             lock.unlock()
             guard ready else { continue }
@@ -172,13 +189,16 @@ final class Renderer {
         var rect = SIMD4<Float>(
             Float(x0 / dw * 2 - 1), Float(1 - y0 / dh * 2),
             Float((x0 + fw) / dw * 2 - 1), Float(1 - (y0 + fh) / dh * 2))
-        // x,y: texel size; z: scale (output px per source px); w: unused
-        var params = SIMD4<Float>(Float(1 / vw), Float(1 / vh), Float(scale), 0)
+        // x,y: texel size; z: scale (output px per source px); w: 1.0 = full-range BT.709, 0.0 = studio range
+        var params = SIMD4<Float>(Float(1 / vw), Float(1 / vh), Float(scale), frame.fullRange ? 1.0 : 0.0)
 
+        let coversAll = x0 <= 0 && y0 <= 0 && (x0 + fw) >= dw && (y0 + fh) >= dh
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].loadAction = coversAll ? .dontCare : .clear
+        if !coversAll {
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        }
         pass.colorAttachments[0].storeAction = .store
         guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
         enc.setRenderPipelineState(pipeline)
@@ -204,16 +224,22 @@ final class Renderer {
         lock.lock()
         lastFrame = frame
         drawnFrames += 1
+        let count = drawnFrames
         if frame.decoded > 0 {
             stageSums.decode += (frame.decoded - frame.arrival) * 1000
             stageSums.wait += (gotDrawable - frame.decoded) * 1000
         }
         stageSums.encode += (committed - gotDrawable) * 1000
         lock.unlock()
+
+        if count % 120 == 0 {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
     }
 
     // Catmull-Rom (9 bilinear taps) for luma when enlarging, 4-tap box when
-    // shrinking; BT.709 limited range to sRGB.
+    // shrinking, MPEG-2 left-sited chroma alignment (+0.5 luma texel in X),
+    // BT.709 (full range or studio range) to sRGB.
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
@@ -263,25 +289,39 @@ final class Renderer {
                                    constant float4 &p [[buffer(0)]]) {
         float2 texel = p.xy;
         float scale = p.z;
+        // D3D11 VideoProcessor outputs MPEG-2 left-sited 4:2:0 chroma: chroma sample i
+        // aligns with luma column 2i, so offset UV by +0.5 luma texel horizontally.
+        float2 cUV = float2(in.uv.x + 0.5 * texel.x, in.uv.y);
         float y;
         float2 c;
         if (scale > 1.01) {
             y = lumaCatmullRom(yTex, s, in.uv, texel);
-            c = cTex.sample(s, in.uv).rg;
+            c = cTex.sample(s, cUV).rg;
         } else if (scale < 0.99) {
             float2 d = texel * (0.25 / scale);
             y = 0.25 * (yTex.sample(s, in.uv + float2(-d.x, -d.y)).r + yTex.sample(s, in.uv + float2(d.x, -d.y)).r +
                         yTex.sample(s, in.uv + float2(-d.x, d.y)).r + yTex.sample(s, in.uv + float2(d.x, d.y)).r);
-            c = 0.25 * (cTex.sample(s, in.uv + float2(-d.x, -d.y)).rg + cTex.sample(s, in.uv + float2(d.x, -d.y)).rg +
-                        cTex.sample(s, in.uv + float2(-d.x, d.y)).rg + cTex.sample(s, in.uv + float2(d.x, d.y)).rg);
+            c = 0.25 * (cTex.sample(s, cUV + float2(-d.x, -d.y)).rg + cTex.sample(s, cUV + float2(d.x, -d.y)).rg +
+                        cTex.sample(s, cUV + float2(-d.x, d.y)).rg + cTex.sample(s, cUV + float2(d.x, d.y)).rg);
         } else {
             y = yTex.sample(s, in.uv).r;
-            c = cTex.sample(s, in.uv).rg;
+            c = cTex.sample(s, cUV).rg;
         }
-        float Y = (y - 16.0 / 255.0) * (255.0 / 219.0);
-        float Cb = (c.x - 128.0 / 255.0) * (255.0 / 224.0);
-        float Cr = (c.y - 128.0 / 255.0) * (255.0 / 224.0);
-        float3 rgb = float3(Y + 1.5748 * Cr, Y - 0.1873 * Cb - 0.4681 * Cr, Y + 1.8556 * Cb);
+        float Y, Cb, Cr;
+        if (p.w > 0.5) {
+            Y = y;
+            Cb = c.x - (128.0 / 255.0);
+            Cr = c.y - (128.0 / 255.0);
+        } else {
+            Y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+            Cb = (c.x - 128.0 / 255.0) * (255.0 / 224.0);
+            Cr = (c.y - 128.0 / 255.0) * (255.0 / 224.0);
+        }
+        float3 rgb = float3(
+            Y + 1.57480 * Cr,
+            Y - 0.187324 * Cb - 0.468124 * Cr,
+            Y + 1.85560 * Cb
+        );
         return float4(saturate(rgb), 1.0);
     }
     """
@@ -298,8 +338,8 @@ struct PictureFit {
         let vw = Double(video.width), vh = Double(video.height)
         let dw = Double(drawable.width), dh = Double(drawable.height)
         let fit = min(dw / vw, dh / vh)
-        // The PC fitted to the window: the picture is the view's size in points,
-        // at most a point off each way (sizes are even).
+        // The PC fitted to the window: the picture is the view's size in points
+        // (1×) or native Retina pixels (2×), at most a couple of pixels off (even sizes).
         let k = max(1, fit.rounded())
         if abs(vw * k - dw) <= 2 * k && abs(vh * k - dh) <= 2 * k {
             scale = k

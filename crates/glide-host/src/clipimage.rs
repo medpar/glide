@@ -7,10 +7,18 @@ use std::io::Cursor;
 /// The largest picture converted either way, in pixels (8K is 33 MP).
 const MAX_PIXELS: usize = 64 << 20;
 
-/// A PNG as a packed CF_DIB: a BITMAPINFOHEADER, then bottom-up 32-bit BGRX
-/// rows. Transparent parts are laid on white, since most apps ignore alpha in
-/// a DIB; apps that read the PNG keep it.
-pub fn png_to_dib(png: &[u8]) -> Option<Vec<u8>> {
+/// Both bitmap clipboard representations decoded in one pass from PNG:
+/// - `dib`: 40-byte `BITMAPINFOHEADER` (`CF_DIB`), bottom-up 32-bit `BI_RGB`
+///   BGRX laid on white for apps that ignore alpha.
+/// - `dibv5`: 124-byte `BITMAPV5HEADER` (`CF_DIBV5`), bottom-up 32-bit
+///   `BI_BITFIELDS` BGRA with straight alpha and `LCS_sRGB` for Office/modern apps.
+pub struct DibPair {
+    pub dib: Vec<u8>,
+    pub dibv5: Vec<u8>,
+}
+
+/// Decodes a PNG once into both `CF_DIB` and `CF_DIBV5` clipboard buffers.
+pub fn png_to_dibs(png: &[u8]) -> Option<DibPair> {
     let limits = png::Limits { bytes: MAX_PIXELS * 4 + (1 << 20) };
     let mut decoder = png::Decoder::new_with_limits(Cursor::new(png), limits);
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -30,8 +38,10 @@ pub fn png_to_dib(png: &[u8]) -> Option<Vec<u8>> {
         png::ColorType::Rgba => 4,
         png::ColorType::Indexed => return None,
     };
-    let mut out = Vec::with_capacity(40 + w * h * 4);
-    out.extend_from_slice(&info_header(w, h, density));
+    let mut dib = Vec::with_capacity(40 + w * h * 4);
+    let mut dibv5 = Vec::with_capacity(124 + w * h * 4);
+    dib.extend_from_slice(&info_header(w, h, density));
+    dibv5.extend_from_slice(&v5_header(w, h, density));
     for y in (0..h).rev() {
         let row = buf.get(y * frame.line_size..)?.get(..w * n)?;
         for p in row.chunks_exact(n) {
@@ -42,10 +52,19 @@ pub fn png_to_dib(png: &[u8]) -> Option<Vec<u8>> {
                 _ => (p[0], p[1], p[2], p[3]),
             };
             let on_white = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
-            out.extend_from_slice(&[on_white(b), on_white(g), on_white(r), 255]);
+            dib.extend_from_slice(&[on_white(b), on_white(g), on_white(r), 255]);
+            dibv5.extend_from_slice(&[b, g, r, a]);
         }
     }
-    Some(out)
+    Some(DibPair { dib, dibv5 })
+}
+
+/// A PNG as a packed CF_DIB: a BITMAPINFOHEADER, then bottom-up 32-bit BGRX
+/// rows. Transparent parts are laid on white, since most apps ignore alpha in
+/// a DIB; apps that read the PNG or CF_DIBV5 keep it.
+#[allow(dead_code)]
+pub fn png_to_dib(png: &[u8]) -> Option<Vec<u8>> {
+    png_to_dibs(png).map(|p| p.dib)
 }
 
 /// A packed CF_DIB (24- or 32-bit, any header version) as PNG.
@@ -123,6 +142,26 @@ fn info_header(w: usize, h: usize, density: (u32, u32)) -> [u8; 40] {
     ];
     for (at, v) in fields {
         b[at..at + v.len()].copy_from_slice(v);
+    }
+    b
+}
+
+fn v5_header(w: usize, h: usize, density: (u32, u32)) -> [u8; 124] {
+    let mut b = [0u8; 124];
+    b[..40].copy_from_slice(&info_header(w, h, density));
+    // bV5Size = 124, bV5Compression = BI_BITFIELDS (3), RGBA masks, LCS_sRGB, LCS_GM_IMAGES.
+    let fields: [(usize, u32); 8] = [
+        (0, 124),
+        (16, 3),
+        (40, 0x00FF_0000), // red
+        (44, 0x0000_FF00), // green
+        (48, 0x0000_00FF), // blue
+        (52, 0xFF00_0000), // alpha
+        (56, 0x7352_4742), // LCS_sRGB ('sRGB')
+        (108, 4),          // LCS_GM_IMAGES
+    ];
+    for (at, v) in fields {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
     }
     b
 }
@@ -272,6 +311,27 @@ mod tests {
         dib.extend_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]);
         let (_, _, color, px, _) = decode(&dib_to_png(&dib).unwrap());
         assert_eq!((color, px), (png::ColorType::Rgb, vec![3, 2, 1, 6, 5, 4]));
+    }
+
+    #[test]
+    fn png_becomes_a_dibv5_keeping_alpha_and_density() {
+        let pair = png_to_dibs(&sample()).unwrap();
+        let v5 = &pair.dibv5;
+        assert_eq!(v5.len(), 124 + 3 * 2 * 4);
+        assert_eq!(le32(v5, 0), 124);
+        assert_eq!((le32(v5, 4), le32(v5, 8)), (3, 2));
+        assert_eq!(le32(v5, 16), 3); // BI_BITFIELDS
+        assert_eq!((le32(v5, 24), le32(v5, 28)), RETINA);
+        assert_eq!(le32(v5, 52), 0xFF00_0000);
+        assert_eq!(le32(v5, 56), 0x7352_4742); // LCS_sRGB
+        // Round-trip through dib_to_png preserves transparency and density.
+        let png = dib_to_png(v5).unwrap();
+        let (w, h, color, px, dims) = decode(&png);
+        assert_eq!((w, h, color), (3, 2, png::ColorType::Rgba));
+        assert_eq!(&px[4..8], &[9, 9, 9, 0]);
+        assert_eq!(&px[8..12], &[0, 0, 255, 128]);
+        let dims = dims.unwrap();
+        assert_eq!((dims.xppu, dims.yppu), RETINA);
     }
 
     #[test]

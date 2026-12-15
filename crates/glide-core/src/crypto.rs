@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use bytes::Bytes;
 use chacha20poly1305::aead::AeadInPlace;
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, Tag};
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
@@ -299,23 +300,29 @@ impl Opener {
     }
 
     /// Returns (class, body). Consumes the wire buffer to decrypt in place.
-    pub fn open(&self, mut wire: Vec<u8>) -> Result<(u8, Vec<u8>)> {
-        if wire.len() < 8 + 1 + 16 {
+    pub fn open(&self, wire: Vec<u8>) -> Result<(u8, Vec<u8>)> {
+        let (class, b) = self.open_at(wire, 0)?;
+        Ok((class, b.to_vec()))
+    }
+
+    /// Decrypts a wire packet starting at `offset` in `wire` without shifting
+    /// the remaining payload bytes (`Bytes::slice` is an O(1) pointer bump).
+    pub fn open_at(&self, mut wire: Vec<u8>, offset: usize) -> Result<(u8, Bytes)> {
+        if wire.len() < offset + 8 + 1 + 16 {
             bail!("short packet");
         }
-        let n = u64::from_le_bytes(wire[..8].try_into()?);
+        let n = u64::from_le_bytes(wire[offset..offset + 8].try_into()?);
         let tag_at = wire.len() - 16;
         let tag = Tag::clone_from_slice(&wire[tag_at..]);
-        wire.truncate(tag_at);
         self.cipher
-            .decrypt_in_place_detached(Nonce::from_slice(&nonce_bytes(n)), &[], &mut wire[8..], &tag)
+            .decrypt_in_place_detached(Nonce::from_slice(&nonce_bytes(n)), &[], &mut wire[offset + 8..tag_at], &tag)
             .map_err(|_| anyhow!("packet authentication failed"))?;
         if !self.window.lock().unwrap().check_and_set(n) {
             bail!("replayed packet");
         }
-        let class = wire[8];
-        wire.drain(..9);
-        Ok((class, wire))
+        let class = wire[offset + 8];
+        let body = Bytes::from(wire).slice(offset + 9..tag_at);
+        Ok((class, body))
     }
 }
 

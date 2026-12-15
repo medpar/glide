@@ -2,6 +2,7 @@
 //! clock/RTT estimate, acknowledge frames and surface everything as events.
 
 use anyhow::Result;
+use bytes::Bytes;
 use glide_core::auth::{ClientParams, ClientStatus, ConnectError, client_connect};
 use glide_core::crypto::{Identity, b64, unb64};
 use glide_core::relay::Relay;
@@ -31,6 +32,10 @@ pub struct ConnectConfig {
     pub clipboard: ClipboardMode,
     pub max_bitrate_kbps: u32,
     pub resolution: Option<(u32, u32)>,
+    /// Desired Windows DPI scale in percent (e.g. 100, 200); 0 = 100%.
+    pub scale_percent: u32,
+    /// Whether this client renders full-range BT.709 video (`video_flags::FULL_RANGE`).
+    pub full_range: bool,
     pub direct: bool,
 }
 
@@ -51,6 +56,8 @@ impl Default for ConnectConfig {
             clipboard: ClipboardMode::Bidirectional,
             max_bitrate_kbps: 0,
             resolution: None,
+            scale_percent: 0,
+            full_range: false,
             direct: true,
         }
     }
@@ -70,8 +77,8 @@ pub enum Event {
     Status { stage: &'static str, wrong: bool },
     Connected { host: HostInfo, host_key: String, paired_now: bool },
     HostInfo(HostInfo),
-    Video { header: VideoHeader, data: Vec<u8>, latency_us: i64 },
-    Audio { seq: u32, data: Vec<u8> },
+    Video { header: VideoHeader, data: Bytes, latency_us: i64 },
+    Audio { seq: u32, data: Bytes },
     Cursor { id: u64, visible: bool, shape: Option<CursorShape> },
     Clipboard(Vec<ClipItem>),
     Path(PathKind),
@@ -179,9 +186,27 @@ async fn run(cfg: ConnectConfig, mut cmds: mpsc::UnboundedReceiver<Cmd>, ev: Arc
     };
     let session = connected.session;
     let mut incoming = connected.incoming;
+    let host_supports_configure = version_at_least(&connected.host.version, CONFIGURE_SINCE);
     ev(Event::Connected { host: connected.host, host_key: b64(&connected.host_key), paired_now: connected.paired_now });
     info!("connected; starting stream");
 
+    // For PCs < 1.2.0, fall back to logical (1x) dimensions and skip ConfigureStream.
+    let start_resolution = if !host_supports_configure && cfg.scale_percent > 100 {
+        cfg.resolution.map(|(w, h)| {
+            let s = (cfg.scale_percent as f64 / 100.0).max(1.0);
+            (((w as f64 / s).round() as u32 + 1) & !1, ((h as f64 / s).round() as u32 + 1) & !1)
+        })
+    } else {
+        cfg.resolution
+    };
+    if host_supports_configure && (cfg.scale_percent > 0 || cfg.full_range) {
+        session.send(&Msg::ConfigureStream {
+            resolution: cfg.resolution,
+            scale_percent: cfg.scale_percent,
+            max_fps: cfg.max_fps,
+            full_range: cfg.full_range,
+        });
+    }
     session.send(&Msg::Start(StartParams {
         display: cfg.display,
         max_fps: cfg.max_fps,
@@ -189,12 +214,12 @@ async fn run(cfg: ConnectConfig, mut cmds: mpsc::UnboundedReceiver<Cmd>, ev: Arc
         sound: cfg.sound,
         clipboard: cfg.clipboard,
         max_bitrate_kbps: cfg.max_bitrate_kbps,
-        resolution: cfg.resolution,
+        resolution: start_resolution,
     }));
     if cfg.direct {
         session.start_direct();
     }
-    stream(session, &mut incoming, &mut cmds, ev).await
+    stream(session, &mut incoming, &mut cmds, ev, host_supports_configure).await
 }
 
 struct Clock {
@@ -226,6 +251,7 @@ async fn stream(
     incoming: &mut mpsc::UnboundedReceiver<Incoming>,
     cmds: &mut mpsc::UnboundedReceiver<Cmd>,
     ev: Arc<dyn Fn(Event) + Send + Sync>,
+    host_supports_configure: bool,
 ) -> Result<()> {
     let mut ping = tokio::time::interval(Duration::from_millis(500));
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -279,8 +305,13 @@ async fn stream(
                 Some(Incoming::Audio(h, data)) => ev(Event::Audio { seq: h.seq, data }),
                 Some(Incoming::Path(p)) => {
                     path = p;
-                    // Frames in flight on the old path are gone.
+                    // Frames in flight on the old path may be dropped or arrive out of order:
+                    // wait for a clean keyframe on the new path so the switch is glitch-free.
                     order.resync();
+                    if last_key_req.elapsed() > Duration::from_millis(100) {
+                        last_key_req = tokio::time::Instant::now();
+                        session.send(&Msg::RequestKeyframe);
+                    }
                     ev(Event::Path(p));
                 }
                 Some(Incoming::Closed(r)) => anyhow::bail!(if r.is_empty() { "The connection was closed.".to_string() } else { r }),
@@ -290,9 +321,25 @@ async fn stream(
                 Some(Cmd::Input(e)) => session.send(&Msg::Input(e)),
                 Some(Cmd::InputLossy(e)) => session.send_dgram(&Msg::Input(e)),
                 Some(Cmd::Msg(m)) => {
-                    if matches!(m, Msg::RequestKeyframe) {
-                        order.need_key = true;
-                        last_key_req = tokio::time::Instant::now();
+                    match &m {
+                        Msg::RequestKeyframe => {
+                            order.need_key = true;
+                            last_key_req = tokio::time::Instant::now();
+                        }
+                        Msg::ConfigureStream { resolution, scale_percent, .. } if !host_supports_configure => {
+                            // Older PC (< 1.2.0): translate into a 1x SetResolution.
+                            if let Some((w, h)) = *resolution {
+                                let (w, h) = if *scale_percent > 100 {
+                                    let s = (*scale_percent as f64 / 100.0).max(1.0);
+                                    (((w as f64 / s).round() as u32 + 1) & !1, ((h as f64 / s).round() as u32 + 1) & !1)
+                                } else {
+                                    (w, h)
+                                };
+                                session.send(&Msg::SetResolution { id: 0, width: w, height: h });
+                            }
+                            continue;
+                        }
+                        _ => {}
                     }
                     session.send(&m)
                 }
@@ -354,7 +401,7 @@ async fn sleep_until_opt(t: Option<tokio::time::Instant>) {
 struct FrameOrder {
     /// The frame to decode next; None takes whatever comes as the start.
     next: Option<u32>,
-    held: BTreeMap<u32, (VideoHeader, Vec<u8>)>,
+    held: BTreeMap<u32, (VideoHeader, Bytes)>,
     waiting_since: Option<tokio::time::Instant>,
     /// Only a keyframe can be decoded now.
     need_key: bool,
@@ -362,7 +409,7 @@ struct FrameOrder {
 
 impl FrameOrder {
     /// Frames ready to decode, in order, now that `h` has arrived.
-    fn push(&mut self, h: VideoHeader, data: Vec<u8>, now: tokio::time::Instant) -> Vec<(VideoHeader, Vec<u8>)> {
+    fn push(&mut self, h: VideoHeader, data: Bytes, now: tokio::time::Instant) -> Vec<(VideoHeader, Bytes)> {
         let id = h.frame_id;
         let behind = |n: u32| (n.wrapping_sub(id) as i32) > 0;
         let mut out = Vec::new();
@@ -426,6 +473,7 @@ impl FrameOrder {
         self.held.clear();
         self.waiting_since = None;
         self.next = None;
+        self.need_key = true;
     }
 }
 
@@ -433,7 +481,7 @@ impl FrameOrder {
 mod order_tests {
     use super::*;
 
-    fn frame(id: u32, key: bool) -> (VideoHeader, Vec<u8>) {
+    fn frame(id: u32, key: bool) -> (VideoHeader, Bytes) {
         let h = VideoHeader {
             frame_id: id,
             flags: if key { video_flags::KEYFRAME } else { 0 },
@@ -443,10 +491,10 @@ mod order_tests {
             capture_us: 0,
             encode_us: 0,
         };
-        (h, vec![id as u8])
+        (h, Bytes::from(vec![id as u8]))
     }
 
-    fn ids(v: Vec<(VideoHeader, Vec<u8>)>) -> Vec<u32> {
+    fn ids(v: Vec<(VideoHeader, Bytes)>) -> Vec<u32> {
         v.into_iter().map(|(h, _)| h.frame_id).collect()
     }
 

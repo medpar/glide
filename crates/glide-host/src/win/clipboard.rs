@@ -10,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -165,12 +165,13 @@ fn format(name: PCWSTR) -> u32 {
 }
 
 fn open(hwnd: HWND) -> bool {
-    for _ in 0..10 {
+    for _ in 0..20 {
         if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
+    tracing::warn!("clipboard: OpenClipboard timed out");
     false
 }
 
@@ -219,8 +220,9 @@ fn read(hwnd: HWND) -> Option<Vec<ClipItem>> {
             items.push(ClipItem { kind: ClipKind::Png, data: raw });
         } else if items.is_empty() {
             // A picture offered only as a bitmap (Print Screen, Paint, most
-            // apps): made into PNG once the clipboard is free again.
-            bitmap = get_bytes(CF_DIB.0 as u32, DIB_MAX);
+            // apps): prefer CF_DIBV5 (keeps alpha), fall back to CF_DIB, and
+            // make PNG once the clipboard is free again.
+            bitmap = get_bytes(CF_DIBV5.0 as u32, DIB_MAX).or_else(|| get_bytes(CF_DIB.0 as u32, DIB_MAX));
         }
         let _ = CloseClipboard();
     }
@@ -251,11 +253,24 @@ unsafe fn put(fmt: u32, data: &[u8]) {
 }
 
 fn write(hwnd: HWND, items: &[ClipItem]) -> bool {
-    // Word and most Windows apps paste a bitmap, not PNG: decode before
-    // taking the clipboard, so it isn't held while that runs.
-    let bitmaps: Vec<Option<Vec<u8>>> = items
+    let valid = items.iter().any(|i| !i.data.is_empty() && i.data.len() <= MAX);
+    if !valid {
+        return false;
+    }
+    // Word and most Windows apps paste a bitmap (CF_DIBV5 / CF_DIB) or PNG:
+    // decode before taking the clipboard, so it isn't held while that runs.
+    let bitmaps: Vec<Option<crate::clipimage::DibPair>> = items
         .iter()
-        .map(|i| (i.kind == ClipKind::Png && i.data.len() <= MAX).then(|| crate::clipimage::png_to_dib(&i.data)).flatten())
+        .map(|i| {
+            if i.kind != ClipKind::Png || i.data.len() > MAX {
+                return None;
+            }
+            let pair = crate::clipimage::png_to_dibs(&i.data);
+            if pair.is_none() {
+                tracing::warn!("clipboard: failed to decode PNG ({} bytes) for DIB formats", i.data.len());
+            }
+            pair
+        })
         .collect();
     if !open(hwnd) {
         return false;
@@ -263,7 +278,7 @@ fn write(hwnd: HWND, items: &[ClipItem]) -> bool {
     unsafe {
         let _ = EmptyClipboard();
         for (item, bitmap) in items.iter().zip(&bitmaps) {
-            if item.data.len() > MAX {
+            if item.data.is_empty() || item.data.len() > MAX {
                 continue;
             }
             match item.kind {
@@ -281,8 +296,9 @@ fn write(hwnd: HWND, items: &[ClipItem]) -> bool {
                 }
                 ClipKind::Png => {
                     put(format(w!("PNG")), &item.data);
-                    if let Some(dib) = bitmap {
-                        put(CF_DIB.0 as u32, dib);
+                    if let Some(pair) = bitmap {
+                        put(CF_DIBV5.0 as u32, &pair.dibv5);
+                        put(CF_DIB.0 as u32, &pair.dib);
                     }
                 }
             }

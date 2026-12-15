@@ -82,7 +82,7 @@ enum Prefs {
         set { d.set(newValue, forKey: "allowDirect") }
     }
     static var preferHEVC: Bool {
-        get { d.object(forKey: "preferHEVC") as? Bool ?? false }
+        get { d.object(forKey: "preferHEVC") as? Bool ?? true }
         set { d.set(newValue, forKey: "preferHEVC") }
     }
     static var showThumbnails: Bool {

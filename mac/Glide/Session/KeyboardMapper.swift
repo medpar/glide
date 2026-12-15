@@ -204,6 +204,11 @@ final class KeyboardMapper {
         if cmdHeld { cmdUsed = true }
     }
 
+    /// Releases any modifiers that were let go while the Mac held focus.
+    func syncModifiers(_ flags: NSEvent.ModifierFlags) -> [Output] {
+        catchUp(flags)
+    }
+
     /// Releases modifiers whose key-up never reached us, because the Mac had
     /// the keyboard at the time (choosing a screenshot area, for one).
     private func catchUp(_ flags: NSEvent.ModifierFlags, except code: Int = -1) -> [Output] {

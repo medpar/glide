@@ -177,6 +177,29 @@ final class RemoteSession {
         s.withCString { glide_command(h, $0) }
     }
 
+    /// Sends clipboard items directly in binary (no JSON/base64 copies).
+    func sendClipboard(_ items: [(kind: UInt32, data: Data)]) {
+        guard let h = handle, !items.isEmpty else { return }
+        // Pin every Data buffer alive for the duration of the synchronous FFI call.
+        var cItems = [GlideClipItem]()
+        cItems.reserveCapacity(items.count)
+        func run(_ index: Int) {
+            if index == items.count {
+                cItems.withUnsafeBufferPointer { buf in
+                    glide_send_clipboard(h, buf.baseAddress, buf.count)
+                }
+                return
+            }
+            let item = items[index]
+            item.data.withUnsafeBytes { raw in
+                let ptr = raw.bindMemory(to: UInt8.self).baseAddress
+                cItems.append(GlideClipItem(kind: item.kind, data: ptr, len: item.data.count))
+                run(index + 1)
+            }
+        }
+        run(0)
+    }
+
     func disconnect() {
         guard let h = handle else { return }
         glide_disconnect(h)

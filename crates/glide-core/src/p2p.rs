@@ -156,7 +156,20 @@ fn transport_config() -> quinn::TransportConfig {
     let mut t = quinn::TransportConfig::default();
     t.keep_alive_interval(Some(Duration::from_millis(1000)));
     t.max_idle_timeout(Some(Duration::from_secs(6).try_into().unwrap()));
-    t.initial_rtt(Duration::from_millis(40));
+    t.initial_rtt(Duration::from_millis(15));
+    // Start with a 256 KiB congestion window so large Retina keyframes burst
+    // out in 1 RTT without multi-round slow-start stalls.
+    let mut cubic = quinn::congestion::CubicConfig::default();
+    cubic.initial_window(256 * 1024);
+    t.congestion_controller_factory(Arc::new(cubic));
+    // Keep peer ACK delay tiny so RTT estimates stay sharp and lost packets
+    // are detected in milliseconds rather than waiting on a 25 ms delayed ACK.
+    let mut ack = quinn::AckFrequencyConfig::default();
+    ack.ack_eliciting_threshold(1u32.into());
+    ack.max_ack_delay(Some(Duration::from_millis(2)));
+    t.ack_frequency_config(Some(ack));
+    // Finish each prioritized video frame stream cleanly without interleaving.
+    t.send_fairness(false);
     t.datagram_receive_buffer_size(Some(4 << 20));
     t.datagram_send_buffer_size(4 << 20);
     t.max_concurrent_uni_streams(512u32.into());
@@ -164,6 +177,19 @@ fn transport_config() -> quinn::TransportConfig {
     t.receive_window((64u32 << 20).into());
     t.send_window(64 << 20);
     t
+}
+
+/// Bind an IPv4 UDP socket with generous OS send/receive buffers (4 MiB) so
+/// high-fps Retina keyframes never drop at the kernel socket layer.
+fn bind_udp() -> Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    let _ = sock.set_recv_buffer_size(4 << 20);
+    let _ = sock.set_send_buffer_size(4 << 20);
+    let addr: SocketAddr = "0.0.0.0:0".parse().unwrap();
+    sock.bind(&addr.into())?;
+    sock.set_nonblocking(true)?;
+    Ok(sock.into())
 }
 
 fn endpoint(role: Role, socket: Arc<SideSocket>) -> Result<quinn::Endpoint> {
@@ -243,8 +269,10 @@ async fn stun_mapping(sock: &SideSocket, side_rx: &mut mpsc::UnboundedReceiver<(
     }
     let txid: [u8; 12] = rand::thread_rng().r#gen();
     let req = crate::stun::binding_request(&txid);
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-    let mut resend = tokio::time::interval(Duration::from_millis(250));
+    // Reachable STUN servers answer in 15-150 ms; cap at 650 ms so LAN connects
+    // quickly even on corporate networks that block outbound UDP to STUN.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(650);
+    let mut resend = tokio::time::interval(Duration::from_millis(200));
     loop {
         tokio::select! {
             _ = resend.tick() => {
@@ -268,8 +296,7 @@ pub(crate) async fn run(shared: Arc<Shared>) -> Result<()> {
     let role = shared.role;
     let mut peer_rx = shared.p2p_rx.lock().unwrap().take().ok_or_else(|| anyhow!("direct path already started"))?;
 
-    let std_sock = std::net::UdpSocket::bind("0.0.0.0:0")?;
-    std_sock.set_nonblocking(true)?;
+    let std_sock = bind_udp()?;
     let port = std_sock.local_addr()?.port();
     let inner = quinn::TokioRuntime.wrap_udp_socket(std_sock)?;
     let (side_tx, mut side_rx) = mpsc::unbounded_channel();

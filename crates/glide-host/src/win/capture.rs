@@ -271,8 +271,9 @@ pub fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, bind:
 }
 
 /// BGRA -> NV12 on the GPU with the fixed-function video processor, with
-/// optional scaling. Output is BT.709 limited range.
+/// optional scaling. Output is BT.709 (full range 0..255 or studio 16..235).
 pub struct Converter {
+    context: ID3D11DeviceContext,
     vdevice: ID3D11VideoDevice,
     vcontext: ID3D11VideoContext,
     enumerator: ID3D11VideoProcessorEnumerator,
@@ -280,20 +281,30 @@ pub struct Converter {
     input_view: ID3D11VideoProcessorInputView,
     outputs: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     next: usize,
-    pub out_w: u32,
-    pub out_h: u32,
 }
 
 impl Converter {
-    pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, src: &ID3D11Texture2D, in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> Result<Converter> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        src: &ID3D11Texture2D,
+        in_w: u32,
+        in_h: u32,
+        out_w: u32,
+        out_h: u32,
+        fps: u32,
+        full_range: bool,
+    ) -> Result<Converter> {
         let vdevice: ID3D11VideoDevice = device.cast().context("no video device")?;
         let vcontext: ID3D11VideoContext = context.cast()?;
+        let rate = fps.clamp(30, 240);
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-            InputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+            InputFrameRate: DXGI_RATIONAL { Numerator: rate, Denominator: 1 },
             InputWidth: in_w,
             InputHeight: in_h,
-            OutputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+            OutputFrameRate: DXGI_RATIONAL { Numerator: rate, Denominator: 1 },
             OutputWidth: out_w,
             OutputHeight: out_h,
             Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
@@ -312,7 +323,7 @@ impl Converter {
         let mut input_view = None;
         unsafe { vdevice.CreateVideoProcessorInputView(src, &enumerator, &in_desc, Some(&mut input_view))? };
         let mut outputs = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             let bind = D3D11_BIND_RENDER_TARGET.0 as u32;
             let tex = texture(device, out_w, out_h, DXGI_FORMAT_NV12, bind | 0x400 /* VIDEO_ENCODER */)
                 .or_else(|_| texture(device, out_w, out_h, DXGI_FORMAT_NV12, bind))?;
@@ -327,13 +338,19 @@ impl Converter {
         unsafe {
             if let Ok(vc1) = vcontext.cast::<ID3D11VideoContext1>() {
                 vc1.VideoProcessorSetStreamColorSpace1(&processor, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-                vc1.VideoProcessorSetOutputColorSpace1(&processor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+                let out_cs = if full_range {
+                    DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+                } else {
+                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                };
+                vc1.VideoProcessorSetOutputColorSpace1(&processor, out_cs);
             } else {
                 let mut in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE::default();
                 in_cs._bitfield = 0; // RGB full range
                 vcontext.VideoProcessorSetStreamColorSpace(&processor, 0, &in_cs);
                 let mut out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE::default();
-                out_cs._bitfield = 1 << 2 | 1 << 4; // YCbCr_Matrix = BT.709, Nominal_Range = 16-235
+                // YCbCr_Matrix = BT.709 (1 << 2); Nominal_Range: 2 = 0..255, 1 = 16..235.
+                out_cs._bitfield = (1 << 2) | if full_range { 2 << 4 } else { 1 << 4 };
                 vcontext.VideoProcessorSetOutputColorSpace(&processor, &out_cs);
             }
             vcontext.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
@@ -344,6 +361,7 @@ impl Converter {
             vcontext.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&src_rect));
         }
         Ok(Converter {
+            context: context.clone(),
             vdevice,
             vcontext,
             enumerator,
@@ -351,8 +369,6 @@ impl Converter {
             input_view: input_view.context("input view")?,
             outputs,
             next: 0,
-            out_w,
-            out_h,
         })
     }
 
@@ -377,6 +393,8 @@ impl Converter {
         let [mut s] = streams;
         unsafe { std::mem::ManuallyDrop::drop(&mut s.pInputSurface) };
         r?;
+        // Kick off GPU conversion immediately before handing the surface to MFT.
+        unsafe { self.context.Flush() };
         let _ = (&self.vdevice, &self.enumerator);
         Ok(tex.clone())
     }

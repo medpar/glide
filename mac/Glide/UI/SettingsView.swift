@@ -152,6 +152,7 @@ private struct AdvancedSettings: View {
                     Text("10 Mbps").tag(10_000)
                     Text("20 Mbps").tag(20_000)
                     Text("50 Mbps").tag(50_000)
+                    Text("100 Mbps").tag(100_000)
                 }
                 .onChange(of: bitrate) { _, v in Prefs.maxBitrateKbps = v }
             } footer: {

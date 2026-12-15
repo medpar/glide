@@ -61,31 +61,61 @@ impl SoftEncoder {
 }
 
 /// BGRA -> I420 (BT.709 limited range), for the software path.
+/// Processes 2 rows at a time in one cache-friendly pass without per-pixel bounds checks.
 pub fn bgra_to_i420(bgra: &[u8], stride: usize, w: usize, h: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
     let cw = w / 2;
-    for row in 0..h {
-        let src = &bgra[row * stride..row * stride + w * 4];
-        let dst = &mut y[row * w..row * w + w];
-        for (x, px) in src.chunks_exact(4).enumerate() {
-            let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
-            dst[x] = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8;
+    let pairs = h / 2;
+    for row in 0..pairs {
+        let r0 = &bgra[(row * 2) * stride..(row * 2) * stride + w * 4];
+        let r1 = &bgra[(row * 2 + 1) * stride..(row * 2 + 1) * stride + w * 4];
+        let (y0, y1) = y[(row * 2) * w..(row * 2 + 2) * w].split_at_mut(w);
+        let u_row = &mut u[row * cw..row * cw + cw];
+        let v_row = &mut v[row * cw..row * cw + cw];
+
+        for ((((p0, p1), dy0), dy1), (du, dv)) in r0
+            .chunks_exact(8)
+            .zip(r1.chunks_exact(8))
+            .zip(y0.chunks_exact_mut(2))
+            .zip(y1.chunks_exact_mut(2))
+            .zip(u_row.iter_mut().zip(v_row.iter_mut()))
+        {
+            let (b00, g00, r00) = (p0[0] as i32, p0[1] as i32, p0[2] as i32);
+            let (b01, g01, r01) = (p0[4] as i32, p0[5] as i32, p0[6] as i32);
+            let (b10, g10, r10) = (p1[0] as i32, p1[1] as i32, p1[2] as i32);
+            let (b11, g11, r11) = (p1[4] as i32, p1[5] as i32, p1[6] as i32);
+
+            dy0[0] = (((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16) as u8;
+            dy0[1] = (((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16) as u8;
+            dy1[0] = (((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16) as u8;
+            dy1[1] = (((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16) as u8;
+
+            let b = (b00 + b01 + b10 + b11) >> 2;
+            let g = (g00 + g01 + g10 + g11) >> 2;
+            let r = (r00 + r01 + r10 + r11) >> 2;
+            *du = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+            *dv = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
         }
     }
-    for row in 0..h / 2 {
-        let r0 = &bgra[(row * 2) * stride..];
-        let r1 = &bgra[(row * 2 + 1) * stride..];
-        for x in 0..cw {
-            let mut sb = 0;
-            let mut sg = 0;
-            let mut sr = 0;
-            for p in [&r0[x * 8..x * 8 + 4], &r0[x * 8 + 4..x * 8 + 8], &r1[x * 8..x * 8 + 4], &r1[x * 8 + 4..x * 8 + 8]] {
-                sb += p[0] as i32;
-                sg += p[1] as i32;
-                sr += p[2] as i32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bgra_to_i420_matches_bt709_studio() {
+        // 2x2 white, then 2x2 black, 4x2 total
+        let mut bgra = vec![0u8; 4 * 2 * 4];
+        for y in 0..2 {
+            for x in 0..2 {
+                let i = (y * 4 + x) * 4;
+                bgra[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
             }
-            let (b, g, r) = (sb / 4, sg / 4, sr / 4);
-            u[row * cw + x] = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
-            v[row * cw + x] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
         }
+        let (mut y_p, mut u_p, mut v_p) = (vec![0u8; 8], vec![0u8; 2], vec![0u8; 2]);
+        bgra_to_i420(&bgra, 16, 4, 2, &mut y_p, &mut u_p, &mut v_p);
+        assert_eq!(y_p, [235, 235, 16, 16, 235, 235, 16, 16]);
+        assert_eq!(u_p, [127, 128]);
+        assert_eq!(v_p, [128, 128]);
     }
 }
