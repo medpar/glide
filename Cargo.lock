@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "glide-client"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "glide-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "glide-host"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "glide-tools"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
