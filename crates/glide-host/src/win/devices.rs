@@ -861,6 +861,16 @@ pub fn camera_main(args: &[String]) -> Result<()> {
             }
             0
         }
+        Some("check") => match camera_check() {
+            Ok(info) => {
+                println!("{info}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e:#}");
+                1
+            }
+        },
         _ => 2,
     };
     std::process::exit(code)
@@ -923,6 +933,62 @@ fn camera_remove() -> Result<()> {
     let _ = unregister_class();
     let _ = std::fs::remove_dir_all(camera_dir());
     r
+}
+
+/// Enumerates video capture devices the way Teams and Chrome do, verifies
+/// "Glide Camera" is listed, activates it through Windows Frame Server, and
+/// checks its presentation descriptor.
+fn camera_check() -> Result<String> {
+    use windows::Win32::Media::MediaFoundation::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+        let res = (|| -> Result<String> {
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.context("MFCreateAttributes")?;
+            attrs.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)?;
+            let mut raw_list: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut count = 0u32;
+            MFEnumDeviceSources(&attrs, &mut raw_list, &mut count)?;
+            let mut names = Vec::new();
+            let mut matched: Option<IMFActivate> = None;
+            if !raw_list.is_null() {
+                let slice = std::slice::from_raw_parts(raw_list, count as usize);
+                for item in slice {
+                    if let Some(act) = item {
+                        let mut name_ptr = windows::core::PWSTR::null();
+                        let mut len = 0u32;
+                        let name = if act.GetAllocatedString(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &mut name_ptr, &mut len).is_ok() {
+                            let s = name_ptr.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(name_ptr.0 as *const _));
+                            s
+                        } else {
+                            String::new()
+                        };
+                        if name == CAMERA_NAME && matched.is_none() {
+                            matched = Some(act.clone());
+                        }
+                        names.push(name);
+                    }
+                }
+                for i in 0..count as usize {
+                    std::ptr::drop_in_place(raw_list.add(i));
+                }
+                CoTaskMemFree(Some(raw_list as *const _));
+            }
+            let Some(act) = matched else {
+                bail!("Glide Camera not enumerated by Media Foundation (found: {names:?})");
+            };
+            let source: IMFMediaSource = act.ActivateObject().context("activate Glide Camera in Frame Server")?;
+            let pd = source.CreatePresentationDescriptor().context("CreatePresentationDescriptor")?;
+            let streams = pd.GetStreamDescriptorCount()?;
+            let _ = source.Shutdown();
+            Ok(format!("Glide Camera active in Frame Server ({streams} stream(s); all cameras: {names:?})"))
+        })();
+        let _ = MFShutdown();
+        res
+    }
 }
 
 fn class_key() -> String {

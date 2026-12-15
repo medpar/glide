@@ -131,18 +131,13 @@ jobs:
             Write-Host "FAIL: expected Unitra speaker and microphone endpoints, found $($eps.Count)"
             exit 1
           }
-          # Verify Glide Camera registered by the SYSTEM service (present on Windows 11 / Server 2025).
+          # Verify Glide Camera registered by the SYSTEM service is enumerated and
+          # activates live through Windows Frame Server as a normal user (like Teams).
           $svcLog = Get-Content C:\ProgramData\Glide\logs\service*.log -ErrorAction SilentlyContinue
           $svcLog | Select-String -Pattern "virtual audio|Glide Camera" | Out-Host
-          $cams = $null
-          for ($i = 0; $i -lt 15; $i++) {
-            $cams = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Glide Camera*' })
-            if ($cams.Count -gt 0) { break }
-            Start-Sleep 1
-          }
-          $cams | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200 | Write-Host
-          if ($cams.Count -eq 0 -or ($cams | Where-Object { $_.Status -eq 'OK' }).Count -eq 0) {
-            Write-Host "FAIL: Glide Camera virtual camera device is not active"
+          & "C:\Program Files\Glide\glide.exe" --camera check | Out-Host
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "FAIL: Glide Camera could not be enumerated or activated in Frame Server"
             exit 1
           }
           exit 0
