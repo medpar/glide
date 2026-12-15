@@ -49,14 +49,14 @@ system proxy settings, proxy authentication and the Windows certificate store.
   agent process, which runs as SYSTEM on the active console session. It follows the
   input desktop, so the lock screen, UAC prompts and Ctrl+Alt+Del screens are visible
   and usable.
-* **Encode**: BGRA → NV12 (full-range BT.709 when supported by both ends, studio
-  range otherwise) on the GPU (D3D11 video processor), then the Media Foundation
-  hardware encoder (Intel Quick Sync, AMD, NVIDIA) in low-latency CBR with
-  real-time speed tuning (`QualityVsSpeed = 30`, MinQP 10, MaxQP 32, no B-frames,
-  on-demand keyframes). OpenH264 is the fallback. HEVC is used by default when
-  both ends support it. The capture and input threads run at elevated MMCSS /
-  real-time priority, and encoded frames cross the agent→service pipe in raw
-  binary without extra copies.
+* **Encode**: BGRA → P010 (10-bit HEVC Main10 when both ends and the GPU support
+  it) or NV12 (8-bit fallback), in full-range BT.709 when accepted or studio range
+  otherwise, on the GPU (D3D11 video processor), then the Media Foundation hardware
+  encoder (Intel Quick Sync, AMD, NVIDIA) in low-latency CBR (`QualityVsSpeed = 42`,
+  MinQP 4, MaxQP 38, no B-frames, on-demand keyframes). OpenH264 is the fallback.
+  HEVC is used by default when both ends support it. The capture and input threads
+  run at elevated MMCSS / real-time priority, and encoded frames cross the
+  agent→service pipe in raw binary without extra copies.
 * **Frame rate**: the Mac asks for its screen's rate (and updates it dynamically
   when moved between 60 Hz and 120 Hz ProMotion screens). On a ProMotion screen
   the virtual monitor runs at 120 Hz and up to 120 frames a second follow. A
@@ -86,14 +86,16 @@ system proxy settings, proxy authentication and the Windows certificate store.
   that never comes costs a keyframe.
 * **Pacing**: the client acknowledges each frame directly as a QUIC datagram. The
   host timestamps acknowledgements on network arrival, keeps about one round trip
-  of frames in flight, and adapts bitrate up to 100 Mbps on uncongested LAN links
-  while backing off when acknowledgements show queueing.
+  of frames in flight, and adapts bitrate up to 120 Mbps on uncongested LAN links
+  while backing off when acknowledgements show queueing. Packets are sealed with
+  SIMD-accelerated ChaCha20-Poly1305 (`ring`).
 * **Mac**: single-copy Annex-B → AVCC `CMBlockBuffer`, VideoToolbox hardware
   decode (`RealTime = true`, `MaximizePowerEfficiency = false`) to IOSurface-backed
-  NV12, then a Metal pass (exact 1:1 pixel alignment at native Retina, Catmull-Rom
-  when enlarging, box filter when shrinking, MPEG-2 left-sited chroma alignment,
-  full-range or studio BT.709 → sRGB) into a `CAMetalLayer` with two drawables,
-  always showing the newest frame. Decode plus draw takes a few milliseconds.
+  10-bit P010 or 8-bit NV12, then a Metal pass (exact 1:1 luma at native Retina,
+  Catmull-Rom when enlarging, box filter when shrinking, joint-bilateral luma-guided
+  upsampling for MPEG-2 left-sited 4:2:0 chroma, branchless 8/10-bit BT.709 → sRGB)
+  into a 10-bit `bgr10a2Unorm` `CAMetalLayer` (with `bgra8Unorm` fallback) and two
+  drawables, always showing the newest frame. Decode plus draw takes about 2 ms.
 
 ## Input
 

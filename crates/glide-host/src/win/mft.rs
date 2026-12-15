@@ -20,11 +20,11 @@ enum MfEvent {
     Error(String),
 }
 
-/// Rate-control buffer: generous enough for crisp Retina keyframes and rapid
-/// scrolls (sized from at least 40 Mbps since some encoders reset if VBV changes
-/// mid-stream when the direct LAN path comes up).
+/// Rate-control buffer: generous enough for crisp Retina Main10 keyframes and
+/// rapid scrolls (sized from at least 50 Mbps since some encoders reset if VBV
+/// changes mid-stream when the direct LAN path comes up).
 fn vbv_bits(kbps: u32, fps: u32) -> u32 {
-    let base = kbps.max(40_000) as u64;
+    let base = kbps.max(50_000) as u64;
     (base * 1000 / fps.max(1) as u64 * 4).min(u32::MAX as u64) as u32
 }
 
@@ -41,6 +41,7 @@ pub struct MfEncoder {
     pub height: u32,
     pub fps: u32,
     pub full_range: bool,
+    pub ten_bit: bool,
     kbps: u32,
     frame: i64,
     seq_header: Vec<u8>,
@@ -69,13 +70,25 @@ fn var_bool(v: bool) -> VARIANT {
 }
 
 impl MfEncoder {
-    pub fn new(device: &ID3D11Device, codec: Codec, width: u32, height: u32, fps: u32, kbps: u32, full_range: bool) -> Result<MfEncoder> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        device: &ID3D11Device,
+        codec: Codec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        kbps: u32,
+        full_range: bool,
+        ten_bit: bool,
+    ) -> Result<MfEncoder> {
         startup();
+        let ten_bit = ten_bit && codec == Codec::Hevc;
+        let in_subtype = if ten_bit { MFVideoFormat_P010 } else { MFVideoFormat_NV12 };
         let subtype = match codec {
             Codec::H264 => MFVideoFormat_H264,
             Codec::Hevc => MFVideoFormat_HEVC,
         };
-        let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
+        let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: in_subtype };
         let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype };
         let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut count = 0u32;
@@ -96,11 +109,11 @@ impl MfEncoder {
             v
         };
         if list.is_empty() {
-            bail!("no hardware {codec:?} encoder");
+            bail!("no hardware {codec:?}{} encoder", if ten_bit { " 10-bit" } else { "" });
         }
         let mut last_err = None;
         for activate in list {
-            match Self::open(&activate, device, codec, subtype, width, height, fps, kbps, full_range) {
+            match Self::open(&activate, device, codec, subtype, in_subtype, width, height, fps, kbps, full_range, ten_bit) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     tracing::info!("encoder candidate rejected: {e:#}");
@@ -120,11 +133,13 @@ impl MfEncoder {
         device: &ID3D11Device,
         codec: Codec,
         subtype: GUID,
+        in_subtype: GUID,
         width: u32,
         height: u32,
         fps: u32,
         kbps: u32,
         want_full_range: bool,
+        ten_bit: bool,
     ) -> Result<MfEncoder> {
         let name = unsafe {
             let mut len = 0u32;
@@ -169,14 +184,14 @@ impl MfEncoder {
                 let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var_u32(kbps.saturating_mul(1000)));
                 let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var_u32(0));
                 let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &var_u32(fps * 600));
-                // Favor real-time low-latency speed (0-33 maps to Intel QSV fast
-                // TU5/TU6 instead of slow TU2/TU3 at 70), keeping encode time to
-                // a few milliseconds even at Retina 60/120 fps.
-                let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &var_u32(30));
+                // Balanced real-time quality/speed (42 maps to Intel QSV TU4
+                // Balanced instead of slow TU2 at 70 or coarse TU6 at 30),
+                // delivering crisp text prediction while staying at a few ms.
+                let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &var_u32(42));
                 let _ = api.SetValue(&CODECAPI_AVEncCommonBufferSize, &var_u32(vbv_bits(kbps, fps)));
-                // Allow near-lossless QPs on still text and high-bitrate LAN,
-                // while capping MaxQP so scrolling text stays crisp.
-                let _ = api.SetValue(&CODECAPI_AVEncVideoMinQP, &var_u32(10));
+                // Allow near-lossless QPs (down to 4) on still text and high-bitrate
+                // LAN refinement frames, while capping MaxQP for legible scrolls.
+                let _ = api.SetValue(&CODECAPI_AVEncVideoMinQP, &var_u32(4));
                 let _ = api.SetValue(&CODECAPI_AVEncVideoMaxQP, &var_u32(38));
                 if codec == Codec::H264 {
                     let _ = api.SetValue(&CODECAPI_AVEncH264CABACEnable, &var_bool(true));
@@ -187,9 +202,10 @@ impl MfEncoder {
         let (in_id, out_id) = (0u32, 0u32);
         let frame_size = ((width as u64) << 32) | height as u64;
         let frame_rate = ((fps as u64) << 32) | 1;
-        let profile = match codec {
-            Codec::H264 => eAVEncH264VProfile_High.0 as u32,
-            Codec::Hevc => eAVEncH265VProfile_Main_420_8.0 as u32,
+        let profile = match (codec, ten_bit) {
+            (Codec::H264, _) => eAVEncH264VProfile_High.0 as u32,
+            (Codec::Hevc, true) => eAVEncH265VProfile_Main_420_10.0 as u32,
+            (Codec::Hevc, false) => eAVEncH265VProfile_Main_420_8.0 as u32,
         };
         let configure_types = |with_color: bool, full_range: bool| -> Result<()> {
             unsafe {
@@ -212,7 +228,7 @@ impl MfEncoder {
 
                 let in_type = MFCreateMediaType()?;
                 in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                in_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                in_type.SetGUID(&MF_MT_SUBTYPE, &in_subtype)?;
                 in_type.SetUINT64(&MF_MT_FRAME_SIZE, frame_size)?;
                 in_type.SetUINT64(&MF_MT_FRAME_RATE, frame_rate)?;
                 in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -229,10 +245,11 @@ impl MfEncoder {
         };
         let mut actual_full_range = want_full_range;
         if configure_types(true, want_full_range).is_err() {
-            // Picky MFT driver rejected explicit color/full-range attributes:
-            // fall back cleanly to studio range without color attributes.
             actual_full_range = false;
-            configure_types(false, false)?;
+            if !want_full_range || configure_types(true, false).is_err() {
+                // Picky MFT driver rejected explicit color attributes: fall back cleanly.
+                configure_types(false, false)?;
+            }
         }
         let seq_header = unsafe { sequence_header(&transform, out_id) };
         let info = unsafe { transform.GetOutputStreamInfo(out_id)? };
@@ -268,6 +285,7 @@ impl MfEncoder {
             height,
             fps,
             full_range: actual_full_range,
+            ten_bit,
             kbps,
             frame: 0,
             seq_header,
@@ -547,5 +565,5 @@ mod tests {
 }
 
 pub fn probe(device: &ID3D11Device, codec: Codec) -> bool {
-    MfEncoder::new(device, codec, 1280, 720, 30, 4000, false).is_ok()
+    MfEncoder::new(device, codec, 1280, 720, 30, 4000, false, false).is_ok()
 }

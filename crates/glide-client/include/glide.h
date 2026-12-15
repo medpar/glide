@@ -26,6 +26,7 @@ enum {
     GLIDE_FRAME_KEYFRAME = 1,
     GLIDE_FRAME_REFINE = 2,
     GLIDE_FRAME_FULL_RANGE = 4,
+    GLIDE_FRAME_TEN_BIT = 8,
 };
 
 enum {

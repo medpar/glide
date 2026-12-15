@@ -32,6 +32,9 @@ pub enum AgentCmd {
         max_fps: u8,
         full_range: bool,
     },
+    SetCapabilities {
+        ten_bit: bool,
+    },
     Shutdown,
 }
 
@@ -111,7 +114,7 @@ pub struct Pacer {
 
 impl Pacer {
     pub fn new(max_kbps: u32) -> Pacer {
-        let max_kbps = if max_kbps == 0 { 100_000 } else { max_kbps.clamp(1_000, 200_000) };
+        let max_kbps = if max_kbps == 0 { 120_000 } else { max_kbps.clamp(1_000, 200_000) };
         Pacer {
             sent: VecDeque::new(),
             last_sent: None,

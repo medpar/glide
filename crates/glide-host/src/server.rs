@@ -200,6 +200,7 @@ impl Host {
         let mut link: Option<EngineLink> = None;
         let mut start: Option<StartParams> = None;
         let mut stream_cfg: Option<(Option<(u32, u32)>, u32, u8, bool)> = None;
+        let client_ten_bit = version_at_least(&client.version, TEN_BIT_SINCE);
         let mut reopen_at: Option<tokio::time::Instant> = None;
         let mut direct = false;
         let reason = loop {
@@ -254,6 +255,7 @@ impl Host {
                                 }
                                 if let Some(l) = &link {
                                     l.cmd.send(AgentCmd::SetPath(direct));
+                                    l.cmd.send(AgentCmd::SetCapabilities { ten_bit: client_ten_bit });
                                     if let Some((resolution, scale_percent, max_fps, full_range)) = stream_cfg {
                                         l.cmd.send(AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range });
                                     }
@@ -330,6 +332,7 @@ impl Host {
                         match self.backend.open() {
                             Ok(l) => {
                                 l.cmd.send(AgentCmd::SetPath(direct));
+                                l.cmd.send(AgentCmd::SetCapabilities { ten_bit: client_ten_bit });
                                 if let Some((resolution, scale_percent, max_fps, full_range)) = stream_cfg {
                                     l.cmd.send(AgentCmd::ConfigureStream { resolution, scale_percent, max_fps, full_range });
                                 }

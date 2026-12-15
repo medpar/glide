@@ -29,6 +29,9 @@ pub const TUNNELS_SINCE: &str = "1.1.0";
 /// refresh rate, and full-range BT.709 video).
 pub const CONFIGURE_SINCE: &str = "1.2.0";
 
+/// First release whose Mac decodes and renders 10-bit HEVC Main10 (`P010`).
+pub const TEN_BIT_SINCE: &str = "1.2.1";
+
 /// True when dotted version `v` is `min` or later ("1.10.0" > "1.9.2").
 /// Anything after a '-' or '+' is ignored; a part that isn't a number counts as 0.
 pub fn version_at_least(v: &str, min: &str) -> bool {
