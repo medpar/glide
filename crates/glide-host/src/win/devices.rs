@@ -909,7 +909,13 @@ fn camera_install() -> Result<()> {
         }
     }
     register_class(&path)?;
-    with_virtual_camera(|cam| unsafe { cam.Start(None).context("start the camera") })
+    with_virtual_camera(|cam| unsafe {
+        match cam.Start(None) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == windows::Win32::Foundation::E_ACCESSDENIED => Err(SetupExit(EXIT_PRIVACY).into()),
+            Err(e) => Err(anyhow::Error::from(e).context("start the camera")),
+        }
+    })
 }
 
 fn camera_remove() -> Result<()> {
