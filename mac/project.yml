@@ -27,8 +27,8 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""
         ENABLE_HARDENED_RUNTIME: NO
-        MARKETING_VERSION: "1.1.1"
-        CURRENT_PROJECT_VERSION: "10101"
+        MARKETING_VERSION: "1.1.2"
+        CURRENT_PROJECT_VERSION: "10102"
         # Your relay (scripts/release.sh sets it): the update feed in Info.plist
         # and the Rust library's default both come from it.
         GLIDE_RELAY_URL: "https://relay.invalid"
