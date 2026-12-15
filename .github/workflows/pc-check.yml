@@ -21,6 +21,15 @@ jobs:
       RELAY: ${{ secrets.GLIDE_RELAY_URL }}
       GLIDE_RELAY_URL: ${{ secrets.GLIDE_RELAY_URL }}
     steps:
+      # GitHub masks the secret's exact value only, not the relay's bare hostname.
+      - name: Hide the relay in the logs
+        run: |
+          if ($env:RELAY) {
+            $h = ([uri]$env:RELAY).Host
+            Write-Output "::add-mask::$h"
+            $p = $h.Substring($h.IndexOf('.') + 1)
+            if ($p -ne $h -and $p.Contains('.')) { Write-Output "::add-mask::$p" }
+          }
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
