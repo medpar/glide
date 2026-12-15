@@ -160,11 +160,15 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
                     let _ = ev.send(AgentEvent::HostInfo(info.clone()));
                 }
                 AgentCmd::Clipboard(items) => {
-                    if let Some(t) = items.iter().find(|i| i.kind == ClipKind::Text) {
-                        st.clip = String::from_utf8_lossy(&t.data).to_string();
+                    let text = items.iter().find(|i| i.kind == ClipKind::Text).map(|t| String::from_utf8_lossy(&t.data).to_string());
+                    if let Some(text) = text {
+                        st.clip = text;
                         let echo = format!("remote: {}", st.clip);
                         let _ = ev.send(AgentEvent::Clipboard(vec![ClipItem { kind: ClipKind::Text, data: echo.into_bytes() }]));
                         dirty = true;
+                    } else if let Some(picture) = items.into_iter().find(|i| i.kind == ClipKind::Png) {
+                        // Pictures come back as they are.
+                        let _ = ev.send(AgentEvent::Clipboard(vec![picture]));
                     }
                 }
                 AgentCmd::SetMaxBitrate(k) => pacer.max_kbps = k.max(1000),

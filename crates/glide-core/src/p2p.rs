@@ -385,7 +385,7 @@ pub(crate) async fn run(shared: Arc<Shared>) -> Result<()> {
                 .map_err(|_| anyhow!("direct connection timed out"))?
                 .context("direct connection")?;
             let (mut send, recv) = c.open_bi().await?;
-            let hello = shared.seal_msg(&Msg::DirectReady);
+            let hello = shared.seal_msg(&Msg::DirectReady).ok_or_else(|| anyhow!("direct hello"))?;
             let mut framed = (hello.len() as u32).to_le_bytes().to_vec();
             framed.extend_from_slice(&hello);
             send.write_all(&framed).await?;

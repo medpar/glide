@@ -102,6 +102,46 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE }
           exit $code
 
+      - name: Clipboard pictures
+        run: |
+          $st = (target\release\glide.exe --status | Out-String | ConvertFrom-Json)
+          $id = $st.id -replace " ", ""
+          # WinForms needs a single-threaded apartment: Windows PowerShell with -STA.
+          Set-Content -Path clip-read.ps1 -Value @'
+          Add-Type -AssemblyName System.Windows.Forms
+          $formats = [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats()
+          $image = [System.Windows.Forms.Clipboard]::GetImage()
+          "formats: $($formats -join ', ')"
+          if ($image) { "image: $($image.Width)x$($image.Height)" } else { "image: none" }
+          '@
+          # A bitmap only, as Paint and Print Screen offer it.
+          Set-Content -Path clip-write.ps1 -Value @'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bitmap = New-Object System.Drawing.Bitmap 64, 48
+          $g = [System.Drawing.Graphics]::FromImage($bitmap)
+          $g.Clear([System.Drawing.Color]::SteelBlue)
+          $g.Dispose()
+          $data = New-Object System.Windows.Forms.DataObject([System.Windows.Forms.DataFormats]::Bitmap, $bitmap)
+          [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+          '@
+          # Through the relay alone, a picture the size of a Retina screenshot.
+          $cli = Start-Process -PassThru -NoNewWindow -FilePath target\release\glide-cli.exe -ArgumentList "--relay","http://127.0.0.1:8787","--id",$id,"--seconds","15","--state","cli-b","--min-frames","1","--no-direct","--clip-image","2880x1800" -RedirectStandardOutput cli-c.log -RedirectStandardError cli-c.err
+          $check = ""
+          for ($i = 0; $i -lt 20 -and "$check" -notmatch "image: 2880x1800"; $i++) {
+            Start-Sleep 1
+            $check = powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File clip-read.ps1
+          }
+          $check | Out-Host
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File clip-write.ps1 | Out-Host
+          $cli.WaitForExit()
+          Get-Content cli-c.log
+          $code = $cli.ExitCode
+          # Word and most apps paste the bitmap; the PNG keeps transparency.
+          if ("$check" -notmatch "image: 2880x1800") { Write-Host "FAIL: Mac to PC picture"; $code = 1 }
+          if ("$check" -notmatch "\bPNG\b" -or "$check" -notmatch "DeviceIndependentBitmap") { Write-Host "FAIL: picture formats on the PC"; $code = 1 }
+          if (-not (Select-String -Path cli-c.log -Pattern "clipboard image: 64x48" -Quiet)) { Write-Host "FAIL: PC to Mac picture"; $code = 1 }
+          exit $code
+
       - name: SSH through Glide
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8

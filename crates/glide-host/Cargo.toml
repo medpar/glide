@@ -30,6 +30,7 @@ sha2.workspace = true
 ed25519-dalek.workspace = true
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-gcm", "cipher-aes-ctr", "kex-mlkem"] }
 russh-sftp = "4"
+png.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

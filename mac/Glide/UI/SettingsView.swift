@@ -77,6 +77,7 @@ private struct NoInitialFocus: NSViewRepresentable {
 
 private struct KeyboardSettings: View {
     @State private var mode = Prefs.keyboardMode
+    @State private var accessibility = ShortcutTap.allowed
 
     var body: some View {
         Form {
@@ -99,11 +100,33 @@ private struct KeyboardSettings: View {
             Section {
                 LabeledContent("Ctrl+Alt+Del", value: "⌃⌥⌦")
                 LabeledContent("Windows key", value: mode == .mac ? "⌘ on its own" : "⌘")
+                LabeledContent("Snap windows", value: "⌘ arrow keys")
                 LabeledContent("Full screen", value: "⌃⌘F")
+            }
+            if !accessibility {
+                Section {
+                    LabeledContent("Accessibility access") {
+                        Button("Allow…", action: allowAccessibility)
+                    }
+                } footer: {
+                    Text("Lets ⌘ arrow keys reach the PC in full screen when another Mac app also uses them.")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            accessibility = ShortcutTap.allowed
+        }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func allowAccessibility() {
+        if Prefs.askedForAccessibility {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+        } else {
+            ShortcutTap.askOnce()
+        }
     }
 }
 

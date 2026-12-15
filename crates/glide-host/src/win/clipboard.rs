@@ -8,11 +8,15 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::{CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-const MAX: usize = 16 << 20;
+/// One item, and a whole clipboard: what the Mac sends at most. It stays
+/// under the relay's 32 MiB limit on a message.
+const MAX: usize = 30 << 20;
+/// A bitmap's raw pixels, before they're turned into PNG.
+const DIB_MAX: usize = 256 << 20;
 const WM_SET: u32 = WM_APP + 1;
 
 pub struct Clipboard {
@@ -148,12 +152,12 @@ fn open(hwnd: HWND) -> bool {
     false
 }
 
-unsafe fn get_bytes(fmt: u32) -> Option<Vec<u8>> {
+unsafe fn get_bytes(fmt: u32, max: usize) -> Option<Vec<u8>> {
     unsafe {
         let h = GetClipboardData(fmt).ok()?;
         let g = HGLOBAL(h.0);
         let size = GlobalSize(g);
-        if size == 0 || size > MAX {
+        if size == 0 || size > max {
             return None;
         }
         let p = GlobalLock(g) as *const u8;
@@ -171,28 +175,41 @@ fn read(hwnd: HWND) -> Option<Vec<ClipItem>> {
         return None;
     }
     let mut items = Vec::new();
+    let mut bitmap = None;
     unsafe {
-        if let Some(raw) = get_bytes(CF_UNICODETEXT.0 as u32) {
+        if let Some(raw) = get_bytes(CF_UNICODETEXT.0 as u32, MAX) {
             let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
             let text = String::from_utf16_lossy(&units).replace("\r\n", "\n");
             items.push(ClipItem { kind: ClipKind::Text, data: text.into_bytes() });
         }
-        if let Some(raw) = get_bytes(format(w!("HTML Format"))) {
+        if let Some(raw) = get_bytes(format(w!("HTML Format")), MAX) {
             if let Some(frag) = cf_html_fragment(&raw) {
                 items.push(ClipItem { kind: ClipKind::Html, data: frag });
             }
         }
-        if let Some(mut raw) = get_bytes(format(w!("Rich Text Format"))) {
+        if let Some(mut raw) = get_bytes(format(w!("Rich Text Format")), MAX) {
             while raw.last() == Some(&0) {
                 raw.pop();
             }
             items.push(ClipItem { kind: ClipKind::Rtf, data: raw });
         }
-        if let Some(raw) = get_bytes(format(w!("PNG"))) {
+        if let Some(raw) = get_bytes(format(w!("PNG")), MAX) {
             items.push(ClipItem { kind: ClipKind::Png, data: raw });
+        } else if items.is_empty() {
+            // A picture offered only as a bitmap (Print Screen, Paint, most
+            // apps): made into PNG once the clipboard is free again.
+            bitmap = get_bytes(CF_DIB.0 as u32, DIB_MAX);
         }
         let _ = CloseClipboard();
     }
+    if let Some(png) = bitmap.and_then(|dib| crate::clipimage::dib_to_png(&dib)) {
+        items.push(ClipItem { kind: ClipKind::Png, data: png });
+    }
+    let mut total = 0;
+    items.retain(|i| {
+        total += i.data.len();
+        total <= MAX
+    });
     Some(items)
 }
 
@@ -212,12 +229,18 @@ unsafe fn put(fmt: u32, data: &[u8]) {
 }
 
 fn write(hwnd: HWND, items: &[ClipItem]) -> bool {
+    // Word and most Windows apps paste a bitmap, not PNG: decode before
+    // taking the clipboard, so it isn't held while that runs.
+    let bitmaps: Vec<Option<Vec<u8>>> = items
+        .iter()
+        .map(|i| (i.kind == ClipKind::Png && i.data.len() <= MAX).then(|| crate::clipimage::png_to_dib(&i.data)).flatten())
+        .collect();
     if !open(hwnd) {
         return false;
     }
     unsafe {
         let _ = EmptyClipboard();
-        for item in items {
+        for (item, bitmap) in items.iter().zip(&bitmaps) {
             if item.data.len() > MAX {
                 continue;
             }
@@ -234,7 +257,12 @@ fn write(hwnd: HWND, items: &[ClipItem]) -> bool {
                     v.push(0);
                     put(format(w!("Rich Text Format")), &v);
                 }
-                ClipKind::Png => put(format(w!("PNG")), &item.data),
+                ClipKind::Png => {
+                    put(format(w!("PNG")), &item.data);
+                    if let Some(dib) = bitmap {
+                        put(CF_DIB.0 as u32, dib);
+                    }
+                }
             }
         }
         let _ = CloseClipboard();

@@ -15,7 +15,7 @@ path = "src/bin/glide-cli.rs"
 required-features = ["cli"]
 
 [features]
-cli = ["dep:openh264", "dep:tracing-subscriber"]
+cli = ["dep:openh264", "dep:tracing-subscriber", "dep:png"]
 
 [dependencies]
 glide-core.workspace = true
@@ -27,3 +27,4 @@ tracing.workspace = true
 base64.workspace = true
 openh264 = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
+png = { workspace = true, optional = true }

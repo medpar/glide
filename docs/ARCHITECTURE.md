@@ -93,8 +93,13 @@ system proxy settings, proxy authentication and the Windows certificate store.
   frame that shows it. With the viewer on the PC itself and software encoding at
   1080p the median is about 28 ms.
 * Keys are sent as set-1 scancodes, so the PC's own keyboard layout applies. In Mac
-  mode, ⌘ shortcuts become Ctrl shortcuts, ⌘ alone opens Start, ⌥-characters are
-  sent as text, and ⌃⌥⌦ sends Ctrl+Alt+Del (the real secure attention sequence).
+  mode, ⌘ shortcuts become Ctrl shortcuts, ⌘ alone opens Start, ⌘ arrow keys are the
+  Windows key and arrows (window snapping), ⌥-characters are sent as text, and ⌃⌥⌦
+  sends Ctrl+Alt+Del (the real secure attention sequence).
+* In full screen, an event tap takes ⌘ arrow keys before other Mac apps' shortcuts
+  (a window manager's, say) and hands them to the session. It needs
+  Accessibility access, asked for once; it runs on its own thread, only while the
+  session window is in front.
 * The remote cursor's shape is shown as the Mac's own cursor, so pointing never lags.
 
 ## Diagnostics
@@ -124,8 +129,12 @@ system proxy settings, proxy authentication and the Windows certificate store.
 
 ## Clipboard and sound
 
-* Clipboard: text, HTML, RTF and images both ways, checked every 250 ms; concealed
-  (password manager) items are never sent.
+* Clipboard: text, HTML, RTF and pictures both ways, checked every 250 ms; concealed
+  (password manager) items are never sent. Pictures travel as PNG. The PC also offers
+  them as a bitmap (CF_DIB), which Word and most Windows apps paste, and makes PNG of
+  a clipboard that only has a bitmap. A picture file copied in Finder goes as the
+  picture. A clipboard of more than 30 MiB isn't sent: the relay takes messages of
+  up to 32 MiB.
 * Sound: WASAPI loopback of the PC's default output, 48 kHz stereo, Opus in 10 ms
   packets (a pure-Rust libopus build), a 30–120 ms jitter buffer on the Mac and
   `AVAudioEngine` for output.

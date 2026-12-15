@@ -51,7 +51,7 @@ enum KeyboardMode: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .mac: "⌘C, ⌘V and other Mac shortcuts work on the PC. ⌘ on its own opens Start."
+        case .mac: "⌘C, ⌘V and other Mac shortcuts work on the PC. ⌘ on its own opens Start, and ⌘ arrow keys snap windows."
         case .pc: "Keys are sent as they are. ⌘ is the Windows key and ⌥ is Alt."
         }
     }
@@ -97,6 +97,12 @@ enum Prefs {
     static var maxBitrateKbps: Int {
         get { d.integer(forKey: "maxBitrateKbps") }
         set { d.set(newValue, forKey: "maxBitrateKbps") }
+    }
+    /// Whether Glide has asked for Accessibility access, which lets ⌘ arrow
+    /// keys reach the PC in full screen before other apps' shortcuts.
+    static var askedForAccessibility: Bool {
+        get { d.bool(forKey: "askedForAccessibility") }
+        set { d.set(newValue, forKey: "askedForAccessibility") }
     }
     static var autoReconnect: Bool {
         get { d.object(forKey: "autoReconnect") as? Bool ?? true }
