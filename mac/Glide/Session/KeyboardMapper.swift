@@ -2,7 +2,8 @@ import AppKit
 import Carbon.HIToolbox
 
 /// Turns Mac key events into PC scancodes (and text), including the
-/// Mac-shortcut translation (⌘C → Ctrl+C, ⌘ alone → Windows key).
+/// Mac-shortcut translation (⌘C → Ctrl+C, ⌘ alone → Windows key, ⌘ arrows →
+/// Windows key + arrows, which snap windows).
 final class KeyboardMapper {
     enum Output {
         case key(UInt16, Bool)
@@ -24,6 +25,7 @@ final class KeyboardMapper {
     private var cmdHeld = false
     private var cmdUsed = false
     private var ctrlForCmd = false
+    private var winForCmd = false
     private var optHeld = false
     private var altForOpt = false
 
@@ -32,6 +34,7 @@ final class KeyboardMapper {
         cmdHeld = false
         cmdUsed = false
         ctrlForCmd = false
+        winForCmd = false
         optHeld = false
         altForOpt = false
     }
@@ -62,14 +65,16 @@ final class KeyboardMapper {
                 cmdHeld = true
                 cmdUsed = false
                 ctrlForCmd = false
+                winForCmd = false
             } else if !isDown && cmdHeld {
                 cmdHeld = false
-                if ctrlForCmd {
-                    out += press(KeyboardMapper.ctrl, false)
-                } else if !cmdUsed {
+                if ctrlForCmd { out += press(KeyboardMapper.ctrl, false) }
+                if winForCmd { out += press(KeyboardMapper.win, false) }
+                if !cmdUsed {
                     out += press(KeyboardMapper.win, true) + press(KeyboardMapper.win, false)
                 }
                 ctrlForCmd = false
+                winForCmd = false
             }
             return out
         case kVK_Option, kVK_RightOption:
@@ -115,16 +120,21 @@ final class KeyboardMapper {
         var out: [Output] = []
         if cmdHeld {
             cmdUsed = true
-            if let special = KeyboardMapper.cmdSpecial[code] {
+            if KeyboardMapper.arrows.contains(code) {
+                // ⌘ arrows snap windows, as the Windows key and arrows do.
                 if ctrlForCmd {
                     out += press(KeyboardMapper.ctrl, false)
                     ctrlForCmd = false
                 }
-                let (key, withCtrl) = special
-                if withCtrl { out += press(KeyboardMapper.ctrl, true) }
-                out += press(key, true) + press(key, false)
-                if withCtrl { out += press(KeyboardMapper.ctrl, false) }
-                return out
+                if !winForCmd {
+                    out += press(KeyboardMapper.win, true)
+                    winForCmd = true
+                }
+                return out + press(sc, true)
+            }
+            if winForCmd {
+                out += press(KeyboardMapper.win, false)
+                winForCmd = false
             }
             if !ctrlForCmd {
                 out += press(KeyboardMapper.ctrl, true)
@@ -156,7 +166,6 @@ final class KeyboardMapper {
 
     func keyUp(_ e: NSEvent) -> [Output] {
         guard let sc = scancode(for: e.keyCode) else { return [] }
-        if mode == .mac, cmdHeld, KeyboardMapper.cmdSpecial[Int(e.keyCode)] != nil { return [] }
         if mode == .mac, optHeld, KeyboardMapper.optSpecial[Int(e.keyCode)] != nil { return [] }
         guard down.contains(sc) else { return [] }
         return press(sc, false)
@@ -182,13 +191,7 @@ final class KeyboardMapper {
         return true
     }
 
-    // ⌘ + key → PC equivalent: (scancode, with Ctrl)
-    private static let cmdSpecial: [Int: (UInt16, Bool)] = [
-        kVK_LeftArrow: (0x147, false), // Home
-        kVK_RightArrow: (0x14F, false), // End
-        kVK_UpArrow: (0x147, true), // Ctrl+Home
-        kVK_DownArrow: (0x14F, true), // Ctrl+End
-    ]
+    private static let arrows: Set<Int> = [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow]
 
     // ⌥ + key → Ctrl + scancode
     private static let optSpecial: [Int: UInt16] = [

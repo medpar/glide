@@ -15,6 +15,7 @@ final class SessionView: NSView {
         didSet {
             if !inputEnabled { releaseKeys() }
             window?.invalidateCursorRects(for: self)
+            updateShortcutTap()
         }
     }
     var onSAS: (() -> Void)?
@@ -26,6 +27,8 @@ final class SessionView: NSView {
     private var scrollX = 0.0
     private var scrollY = 0.0
     private var monitor: Any?
+    private var windowObservers: [NSObjectProtocol] = []
+    private let shortcutTap = ShortcutTap()
     private var lastCaps: Bool?
     private static let blankCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
 
@@ -46,6 +49,7 @@ final class SessionView: NSView {
 
     deinit {
         if let monitor { NSEvent.removeMonitor(monitor) }
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     // MARK: Geometry
@@ -67,6 +71,7 @@ final class SessionView: NSView {
         renderer.layer.contentsScale = window?.backingScaleFactor ?? 2
         updateDrawableSize()
         installMonitor()
+        observeWindow()
     }
 
     private func updateDrawableSize() {
@@ -229,6 +234,34 @@ final class SessionView: NSView {
             guard let self, self.capturesKeys(e) else { return e }
             return self.handleKey(e) ? nil : e
         }
+    }
+
+    /// In full screen, ⌘ arrow keys are taken before other apps' shortcuts
+    /// (see ShortcutTap), only while this window is in front.
+    private func observeWindow() {
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        windowObservers = []
+        updateShortcutTap()
+        guard let window else { return }
+        let watch: [(Notification.Name, AnyObject?)] = [
+            (NSWindow.didEnterFullScreenNotification, window), (NSWindow.didExitFullScreenNotification, window),
+            (NSWindow.didBecomeKeyNotification, window), (NSWindow.didResignKeyNotification, window),
+            (NSApplication.didBecomeActiveNotification, nil), (NSApplication.didResignActiveNotification, nil),
+        ]
+        windowObservers = watch.map { name, object in
+            NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                self?.updateShortcutTap()
+            }
+        }
+    }
+
+    private func updateShortcutTap() {
+        guard inputEnabled, NSApp.isActive, let w = window, w.isKeyWindow, w.styleMask.contains(.fullScreen) else {
+            shortcutTap.stop()
+            return
+        }
+        if !TestMode.active { ShortcutTap.askOnce() }
+        shortcutTap.start()
     }
 
     private func capturesKeys(_ e: NSEvent) -> Bool {

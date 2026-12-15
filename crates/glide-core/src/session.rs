@@ -109,9 +109,11 @@ pub struct Session {
 
 const VIDEO_QUEUE: usize = 6;
 const MAX_PACKET: usize = 48 << 20;
-/// Most bytes of small packets put in one relay message: Cloudflare refuses
-/// WebSocket messages over 1 MiB.
+/// Most bytes of small packets put in one relay message.
 const RELAY_BATCH: usize = 256 << 10;
+/// The most a reliable message may carry. The relay closes a connection that
+/// sends it more than 32 MiB at once, and any message may have to go that way.
+const MAX_MSG: usize = 31 << 20;
 
 impl Session {
     /// Run the Noise handshake over a freshly joined relay socket and start the
@@ -210,9 +212,9 @@ impl Session {
         if self.is_closed() {
             return;
         }
-        let seq = self.shared.send_seq.fetch_add(1, Ordering::Relaxed);
-        let wire = self.shared.sealer.seal(class::MSG, &[&seq.to_le_bytes(), &m.encode()]);
-        let _ = self.shared.out_small.send(Out::Small { wire, reliable: true });
+        if let Some(wire) = self.shared.seal_msg(m) {
+            let _ = self.shared.out_small.send(Out::Small { wire, reliable: true });
+        }
     }
 
     /// Best-effort message (QUIC datagram on the direct path).
@@ -303,14 +305,22 @@ impl Shared {
         tokio::spawn(async move { relay.close().await });
     }
 
-    pub(crate) fn seal_msg(&self, m: &Msg) -> Vec<u8> {
+    /// Seals a reliable message, or refuses one too big for the relay before
+    /// it takes a sequence number, so the other end never waits for it.
+    pub(crate) fn seal_msg(&self, m: &Msg) -> Option<Vec<u8>> {
+        let body = m.encode();
+        if body.len() > MAX_MSG {
+            warn!("not sending a message of {} MiB: the relay takes 32 MiB at most", body.len() >> 20);
+            return None;
+        }
         let seq = self.send_seq.fetch_add(1, Ordering::Relaxed);
-        self.sealer.seal(class::MSG, &[&seq.to_le_bytes(), &m.encode()])
+        Some(self.sealer.seal(class::MSG, &[&seq.to_le_bytes(), &body]))
     }
 
     pub(crate) fn send_reliable(&self, m: &Msg) {
-        let wire = self.seal_msg(m);
-        let _ = self.out_small.send(Out::Small { wire, reliable: true });
+        if let Some(wire) = self.seal_msg(m) {
+            let _ = self.out_small.send(Out::Small { wire, reliable: true });
+        }
     }
 
     pub(crate) fn notify(&self, i: Incoming) {

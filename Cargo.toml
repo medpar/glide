@@ -35,6 +35,7 @@ if-addrs = "0.13"
 openh264 = "0.9"
 openh264-sys2 = "0.9"
 semver = "1"
+png = "0.18.1"
 glide-core = { path = "crates/glide-core" }
 
 [profile.release]

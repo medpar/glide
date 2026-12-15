@@ -18,6 +18,7 @@
 		697BF9847D4B3CE3DC8E0180 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */; };
 		7A82909EC07C00892CCBBE62 /* RemoteSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0446DBB133D5388EC413C5 /* RemoteSession.swift */; };
 		85919A5F0D4B0FDF37C15540 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BBA96ED39A779B4F86C68B /* HomeView.swift */; };
+		9CEA7822EB73D2EFD1DBB6D4 /* ShortcutTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DE569314DB384A714A669FD /* ShortcutTap.swift */; };
 		9CEAA3C6049F812937EDD905 /* ConnectionInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */; };
 		A72E87CDA3E78839040BB50D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */; };
 		B035BF7D5D4DE24211C739A6 /* GlideApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EE4AFBF9C090C1B5F66464A /* GlideApp.swift */; };
@@ -47,6 +48,7 @@
 
 /* Begin PBXFileReference section */
 		02BBA96ED39A779B4F86C68B /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		0DE569314DB384A714A669FD /* ShortcutTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutTap.swift; sourceTree = "<group>"; };
 		22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
 		41DA4DDD592068505C8EFD1A /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snapshots.swift; sourceTree = "<group>"; };
 		4D99367445168A75F75269D7 /* PCEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCEditor.swift; sourceTree = "<group>"; };
@@ -106,6 +108,7 @@
 				EB34DECD5C7E8ACF7116774F /* SessionController.swift */,
 				C0D849397E28FA0142F71556 /* SessionOverlay.swift */,
 				5FB1B5CE3407762CC8A6C241 /* SessionView.swift */,
+				0DE569314DB384A714A669FD /* ShortcutTap.swift */,
 				CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */,
 			);
 			path = Session;
@@ -284,6 +287,7 @@
 				4CCAD7134C0ABA3FD3E1F3A8 /* SessionOverlay.swift in Sources */,
 				D6D20FDDD6143F4147AF99D3 /* SessionView.swift in Sources */,
 				B40D75E8EA61EAFC023AA424 /* SettingsView.swift in Sources */,
+				9CEA7822EB73D2EFD1DBB6D4 /* ShortcutTap.swift in Sources */,
 				D788AB9493D4F8338C93DAB8 /* Snapshots.swift in Sources */,
 				C25E05D8F58BDBC9A0112D4F /* Store.swift in Sources */,
 				697BF9847D4B3CE3DC8E0180 /* VideoDecoder.swift in Sources */,

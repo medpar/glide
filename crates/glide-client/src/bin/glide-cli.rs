@@ -4,6 +4,7 @@
 //! glide-cli --relay URL --id ID [--password PW] [--state DIR] [--seconds N] [--no-direct]
 //!           [--min-frames N] [--expect-echo] [--audio | --expect-audio] [--save-frame FILE.bmp]
 //!           [--unlock SECRET]   (expects a locked PC and unlocks it with SECRET)
+//!           [--clip-image WxH]  (copies a picture instead of text; pictures from the PC are printed)
 //!
 //! glide-cli [--relay URL] [--password PW] [--state DIR] [--no-direct] --ssh-proxy ID
 //!           (ssh's ProxyCommand: the SSH connection on stdin and stdout)
@@ -221,6 +222,12 @@ fn main() -> Result<()> {
             Event::Clipboard(items) => {
                 if let Some(t) = items.iter().find(|i| i.kind == ClipKind::Text) {
                     s.clipboard = Some(String::from_utf8_lossy(&t.data).into());
+                }
+                for i in items.iter().filter(|i| i.kind == ClipKind::Png) {
+                    match png_size(&i.data) {
+                        Some((w, h)) => println!("clipboard image: {w}x{h}, {} bytes", i.data.len()),
+                        None => println!("clipboard image: not a PNG"),
+                    }
                 }
             }
             Event::Cursor { .. } => s.cursor = true,
@@ -483,7 +490,15 @@ fn main() -> Result<()> {
         }
     }
     let clip = format!("glide test {}", rand_word());
-    handle.send(Cmd::Msg(Msg::Clipboard { items: vec![ClipItem { kind: ClipKind::Text, data: clip.clone().into_bytes() }] }));
+    let item = match size_arg(&args, "--clip-image") {
+        Some((w, h)) => {
+            let png = test_picture(w, h)?;
+            println!("sent clipboard image: {w}x{h}, {} bytes", png.len());
+            ClipItem { kind: ClipKind::Png, data: png }
+        }
+        None => ClipItem { kind: ClipKind::Text, data: clip.clone().into_bytes() },
+    };
+    handle.send(Cmd::Msg(Msg::Clipboard { items: vec![item] }));
 
     let until = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < until {
@@ -572,6 +587,36 @@ fn write_bmp(path: &str, w: usize, h: usize, rgb: &[u8]) -> Result<()> {
     }
     std::fs::write(path, b)?;
     Ok(())
+}
+
+/// A picture the size of a screenshot: smooth colours with noise in blue, so
+/// it compresses about as well as a real one. 144 dpi, as on a Retina Mac.
+fn test_picture(w: u32, h: u32) -> Result<Vec<u8>> {
+    let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    for y in 0..h {
+        for x in 0..w {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            rgb.extend_from_slice(&[(x * 255 / w) as u8, (y * 255 / h) as u8, seed as u8]);
+        }
+    }
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Eight);
+    e.set_pixel_dims(Some(png::PixelDimensions { xppu: 5669, yppu: 5669, unit: png::Unit::Meter }));
+    let mut writer = e.write_header()?;
+    writer.write_image_data(&rgb)?;
+    writer.finish()?;
+    Ok(out)
+}
+
+/// A PNG's size, from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    let reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
+    Some((reader.info().width, reader.info().height))
 }
 
 fn rand_word() -> String {

@@ -30,9 +30,10 @@ connections: no open ports, no VPN, no RDP.
 - **Fast.** Hardware H.264 or HEVC on the PC (Intel, AMD, NVIDIA, with OpenH264 as the
   fallback), frames paced by acknowledgements, mouse moves sent as datagrams. Input-to-picture
   latency is measured on real Windows machines in CI.
-- **Mac keyboard, Windows shortcuts.** ⌘C becomes Ctrl+C, the PC's own keyboard layout
-  applies, and ⌃⌥⌦ sends Ctrl+Alt+Del.
-- **Clipboard and sound.** Text, rich text and images both ways; the PC's sound in Opus.
+- **Mac keyboard, Windows shortcuts.** ⌘C becomes Ctrl+C, ⌘ arrow keys snap windows, the
+  PC's own keyboard layout applies, and ⌃⌥⌦ sends Ctrl+Alt+Del.
+- **Clipboard and sound.** Text, rich text and pictures both ways, screenshots included; the
+  PC's sound in Opus.
 - **Locked PC, closed lid.** The lock screen and UAC prompts work, Glide can type your saved
   Windows PIN, and the PC stays reachable with its lid closed.
 - **SSH built in.** `ssh my-pc` opens PowerShell on the PC through the same connection, with
