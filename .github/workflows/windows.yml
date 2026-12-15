@@ -110,7 +110,7 @@ jobs:
           # Wait for the service's startup thread to finish installing the bundled virtual audio driver.
           $va = $null
           for ($i = 0; $i -lt 30; $i++) {
-            $va = Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ROOT\VIRTUALAUDIODRIVER*' }
+            $va = Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Unitra*' }
             if ($va -and $va.Status -eq 'OK') { break }
             Start-Sleep 1
           }
