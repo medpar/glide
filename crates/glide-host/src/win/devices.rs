@@ -918,6 +918,24 @@ fn camera_install() -> Result<()> {
             }
         }
     }
+    // Ensure Windows Frame Server (Local Service) and sandboxed/desktop apps
+    // can always load the virtual camera DLL even under hardened Program Files ACLs.
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args([
+                "/grant",
+                "*S-1-5-19:(OI)(CI)RX",
+                "/grant",
+                "*S-1-15-2-1:(OI)(CI)RX",
+                "/grant",
+                "*S-1-5-32-545:(OI)(CI)RX",
+                "/Q",
+            ])
+            .creation_flags(0x0800_0000)
+            .status();
+    }
     register_class(&path)?;
     with_virtual_camera(|cam| unsafe {
         match cam.Start(None) {
