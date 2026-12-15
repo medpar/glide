@@ -3,7 +3,9 @@
 
 use glide_core::{ClipItem, ClipKind};
 use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -18,6 +20,9 @@ const MAX: usize = 30 << 20;
 /// A bitmap's raw pixels, before they're turned into PNG.
 const DIB_MAX: usize = 256 << 20;
 const WM_SET: u32 = WM_APP + 1;
+/// Apps that flush the clipboard (Snipping Tool, .NET) announce the same
+/// content twice in a row; it's sent once.
+const REPEAT: Duration = Duration::from_secs(2);
 
 pub struct Clipboard {
     tx: Sender<Vec<ClipItem>>,
@@ -46,6 +51,8 @@ struct State {
     on_change: Box<dyn Fn(Vec<ClipItem>)>,
     rx: Receiver<Vec<ClipItem>>,
     own_seq: u32,
+    /// What was last sent, and when.
+    last_sent: Option<(u64, Instant)>,
 }
 
 thread_local! {
@@ -58,7 +65,7 @@ pub fn spawn(on_change: impl Fn(Vec<ClipItem>) + Send + 'static) -> Option<Clipb
     std::thread::Builder::new()
         .name("clipboard".into())
         .spawn(move || unsafe {
-            STATE.with(|s| *s.borrow_mut() = Some(State { on_change: Box::new(on_change), rx, own_seq: 0 }));
+            STATE.with(|s| *s.borrow_mut() = Some(State { on_change: Box::new(on_change), rx, own_seq: 0, last_sent: None }));
             let instance = GetModuleHandleW(None).unwrap_or_default();
             let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("GlideClipboard"), ..Default::default() };
             RegisterClassW(&class);
@@ -96,18 +103,23 @@ pub fn spawn(on_change: impl Fn(Vec<ClipItem>) + Send + 'static) -> Option<Clipb
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CLIPBOARDUPDATE => {
-            STATE.with(|s| {
-                if let Some(st) = s.borrow().as_ref() {
-                    let seq = unsafe { GetClipboardSequenceNumber() };
-                    if seq != st.own_seq {
-                        if let Some(items) = read(hwnd) {
-                            if !items.is_empty() {
-                                (st.on_change)(items);
-                            }
+            let items = STATE.with(|s| {
+                let st = s.borrow();
+                let own = st.as_ref()?.own_seq == unsafe { GetClipboardSequenceNumber() };
+                if own { None } else { read(hwnd) }
+            });
+            if let Some(items) = items.filter(|i| !i.is_empty()) {
+                STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut() {
+                        let (key, now) = (digest(&items), Instant::now());
+                        let repeat = st.last_sent.is_some_and(|(k, at)| k == key && now.duration_since(at) < REPEAT);
+                        st.last_sent = Some((key, now));
+                        if !repeat {
+                            (st.on_change)(items);
                         }
                     }
-                }
-            });
+                });
+            }
             LRESULT(0)
         }
         WM_SET => {
@@ -120,6 +132,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if let Some(items) = latest {
                         if write(hwnd, &items) {
                             st.own_seq = unsafe { GetClipboardSequenceNumber() };
+                            st.last_sent = None;
                         }
                     }
                 }
@@ -136,6 +149,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+fn digest(items: &[ClipItem]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for i in items {
+        (i.kind as u8).hash(&mut h);
+        i.data.hash(&mut h);
+    }
+    h.finish()
 }
 
 fn format(name: PCWSTR) -> u32 {
