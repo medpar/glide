@@ -335,7 +335,7 @@ impl Home {
             .then(|| gdk::Texture::from_filename(store::thumbnail_path(&pc.id)).ok())
             .flatten();
         let picture: gtk::Widget = match thumbnail {
-            Some(t) => gtk::Picture::builder().paintable(&t).content_fit(gtk::ContentFit::Cover).build().upcast(),
+            Some(t) => gtk::Picture::builder().paintable(&t).content_fit(gtk::ContentFit::Cover).can_shrink(true).build().upcast(),
             None => {
                 let b = gtk::Box::builder().css_classes(["pc-tile-placeholder"]).build();
                 let icon = gtk::Image::builder().icon_name("computer-symbolic").pixel_size(32).hexpand(true).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
@@ -343,11 +343,8 @@ impl Home {
                 b.upcast()
             }
         };
-        let frame = gtk::AspectFrame::new(0.5, 0.5, 1.6, false);
-        frame.set_child(Some(&picture));
-        frame.set_size_request(200, 125);
         let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&frame));
+        overlay.set_child(Some(&picture));
         overlay.add_css_class("pc-tile");
         overlay.set_overflow(gtk::Overflow::Hidden);
         let shade = gtk::Box::builder().css_classes(["pc-tile-shade"]).can_target(false).build();
@@ -403,8 +400,10 @@ impl Home {
         press.connect_pressed(move |_, _, _| m.popup());
         overlay.add_controller(press);
 
+        let tile = Ratio::default();
+        overlay.set_parent(&tile);
         let child = gtk::FlowBoxChild::new();
-        child.set_child(Some(&overlay));
+        child.set_child(Some(&tile));
         child.set_widget_name(&pc.id);
         child.add_css_class("pc-tile-child");
         child.update_property(&[gtk::accessible::Property::Label(&pc.display_name())]);
@@ -490,5 +489,72 @@ impl Home {
                 t.dot.remove_css_class("connected");
             }
         }
+    }
+}
+
+// MARK: - A 16:10 box for the tiles
+
+mod ratio {
+    use gtk::glib;
+    use gtk::prelude::*;
+    use gtk::subclass::prelude::*;
+
+    #[derive(Default)]
+    pub struct Ratio;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Ratio {
+        const NAME: &'static str = "GlideTileRatio";
+        type Type = super::Ratio;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for Ratio {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for Ratio {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let child = self.obj().first_child();
+            match orientation {
+                gtk::Orientation::Horizontal => {
+                    let min = child.map(|c| c.measure(orientation, -1).0).unwrap_or(0).max(200);
+                    (min, min.max(280), -1, -1)
+                }
+                _ => {
+                    let w = if for_size > 0 { for_size } else { 280 };
+                    let min = child.map(|c| c.measure(orientation, w).0).unwrap_or(0);
+                    let h = ((w as f64 / 1.6).round() as i32).max(min);
+                    (h, h, -1, -1)
+                }
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = self.obj().first_child() {
+                child.allocate(width, height, baseline, None);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Keeps a tile at 16:10 whatever width the grid gives it.
+    pub struct Ratio(ObjectSubclass<ratio::Ratio>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for Ratio {
+    fn default() -> Self {
+        glib::Object::new()
     }
 }

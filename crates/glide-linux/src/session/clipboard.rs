@@ -39,6 +39,8 @@ pub struct ClipboardSync {
     /// The PC's clipboard, put here once the window is in front again.
     waiting: RefCell<Option<Vec<ClipItem>>>,
     reading: Cell<bool>,
+    /// The PC's last text, for test runs.
+    remote_text: RefCell<Option<String>>,
 }
 
 impl ClipboardSync {
@@ -55,6 +57,7 @@ impl ClipboardSync {
             last_received: Cell::new(0),
             waiting: RefCell::new(None),
             reading: Cell::new(false),
+            remote_text: RefCell::new(None),
         })
     }
 
@@ -122,6 +125,9 @@ impl ClipboardSync {
         if !self.to_local.get() || items.is_empty() {
             return;
         }
+        if let Some(t) = items.iter().find(|i| i.kind == ClipKind::Text) {
+            self.remote_text.replace(Some(String::from_utf8_lossy(&t.data).to_string()));
+        }
         if (self.focused)() {
             self.put_local(items);
         } else {
@@ -165,6 +171,11 @@ impl ClipboardSync {
     /// The text on this computer's clipboard (test runs).
     pub async fn local_text(&self) -> Option<String> {
         self.clipboard.read_text_future().await.ok().flatten().map(|s| s.to_string())
+    }
+
+    /// The text the PC sent last (test runs).
+    pub fn remote_text(&self) -> Option<String> {
+        self.remote_text.borrow().clone()
     }
 
     /// Sends text as if it had been copied here (test runs).

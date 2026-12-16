@@ -57,6 +57,8 @@ pub struct Caps {
     gst_software: Option<&'static str>,
 }
 
+/// "No explicit modifier" (drm_fourcc.h).
+const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 const DRM_XR24: u32 = u32::from_le_bytes(*b"XR24");
 const DRM_AR24: u32 = u32::from_le_bytes(*b"AR24");
 const DRM_XB24: u32 = u32::from_le_bytes(*b"XB24");
@@ -97,8 +99,12 @@ impl Caps {
             let formats = display.dmabuf_formats();
             for i in 0..formats.n_formats() {
                 let (fourcc, modifier) = formats.format(i);
-                if [DRM_XR24, DRM_AR24, DRM_XB24, DRM_AB24].contains(&fourcc) {
-                    caps.dmabuf_formats.push(gst_video::dma_drm_fourcc_to_string(fourcc, modifier).to_string());
+                // GStreamer names only explicit modifiers (not DRM_FORMAT_MOD_INVALID).
+                if [DRM_XR24, DRM_AR24, DRM_XB24, DRM_AB24].contains(&fourcc) && modifier != DRM_FORMAT_MOD_INVALID {
+                    let name = gst_video::dma_drm_fourcc_to_string(fourcc, modifier).to_string();
+                    if !caps.dmabuf_formats.contains(&name) {
+                        caps.dmabuf_formats.push(name);
+                    }
                 }
             }
             if va && !caps.dmabuf_formats.is_empty() {
