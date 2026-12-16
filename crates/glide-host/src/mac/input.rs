@@ -120,10 +120,7 @@ impl Injector {
 
     /// 0…65535 across the screen being shown → a point on the desktop.
     fn point(&self, x: u16, y: u16) -> CGPoint {
-        let r = self.rect;
-        let px = r.origin.x + x as f64 * r.size.width / 65536.0;
-        let py = r.origin.y + y as f64 * r.size.height / 65536.0;
-        CGPoint { x: px, y: py }
+        to_point(self.rect, x, y)
     }
 
     /// The modifier keys held down, as every event must carry them.
@@ -227,16 +224,8 @@ impl Injector {
     /// Windows wheel units (120 a notch, about 3 per point of trackpad travel)
     /// become pixels: smooth, as a trackpad scrolls.
     fn scroll(&mut self, dx: i16, dy: i16) {
-        self.wheel.0 += dx as f64 / 3.0;
-        self.wheel.1 += dy as f64 / 3.0;
-        let (px, py) = (self.wheel.0.trunc(), self.wheel.1.trunc());
-        if px == 0.0 && py == 0.0 {
-            return;
-        }
-        self.wheel.0 -= px;
-        self.wheel.1 -= py;
-        // +y scrolls up as on Windows; Quartz's horizontal axis runs the other way.
-        let Some(ev) = CGEvent::new_scroll_wheel_event2(self.source.as_deref(), CGScrollEventUnit::Pixel, 2, py as i32, -px as i32, 0) else { return };
+        let Some((wheel1, wheel2)) = wheel_pixels(&mut self.wheel, dx, dy) else { return };
+        let Some(ev) = CGEvent::new_scroll_wheel_event2(self.source.as_deref(), CGScrollEventUnit::Pixel, 2, wheel1, wheel2, 0) else { return };
         CGEvent::set_integer_value_field(Some(&ev), CGEventField::ScrollWheelEventIsContinuous, 1);
         CGEvent::set_flags(Some(&ev), self.flags());
         self.post(&ev);
@@ -308,6 +297,26 @@ impl Injector {
     }
 }
 
+/// 0…65535 across `rect` → a point on the desktop.
+fn to_point(rect: CGRect, x: u16, y: u16) -> CGPoint {
+    CGPoint { x: rect.origin.x + x as f64 * rect.size.width / 65536.0, y: rect.origin.y + y as f64 * rect.size.height / 65536.0 }
+}
+
+/// Windows wheel units to whole pixels for Quartz's two wheel axes, keeping
+/// what's left over for the next event. +y scrolls up on both; Quartz's
+/// horizontal axis runs the other way.
+fn wheel_pixels(rest: &mut (f64, f64), dx: i16, dy: i16) -> Option<(i32, i32)> {
+    rest.0 += dx as f64 / 3.0;
+    rest.1 += dy as f64 / 3.0;
+    let (px, py) = (rest.0.trunc(), rest.1.trunc());
+    if px == 0.0 && py == 0.0 {
+        return None;
+    }
+    rest.0 -= px;
+    rest.1 -= py;
+    Some((py as i32, -px as i32))
+}
+
 fn number(b: MouseButton) -> i64 {
     match b {
         MouseButton::Left => 0,
@@ -326,5 +335,41 @@ fn key_flags(vk: u16) -> CGEventFlags {
         0x41 | 0x43 | 0x45 | 0x47 | 0x4B | 0x4C | 0x4E | 0x51..=0x59 | 0x5B | 0x5C => CGEventFlags::MaskNumericPad,
         0x60..=0x65 | 0x67 | 0x69..=0x6F | 0x71..=0x7A => CGEventFlags::MaskSecondaryFn,
         _ => CGEventFlags::empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_core_foundation::CGSize;
+
+    #[test]
+    fn pointer_spans_the_screen() {
+        // A second screen to the left of the main one, in points.
+        let rect = CGRect { origin: CGPoint { x: -1440.0, y: 0.0 }, size: CGSize { width: 1440.0, height: 900.0 } };
+        assert_eq!(to_point(rect, 0, 0), CGPoint { x: -1440.0, y: 0.0 });
+        let p = to_point(rect, 32768, 65535);
+        assert_eq!((p.x, p.y.round()), (-720.0, 900.0));
+    }
+
+    #[test]
+    fn wheel_notches_and_trackpad_steps() {
+        let mut rest = (0.0, 0.0);
+        // A Windows notch (120) is 40 pixels; up stays up, right is Quartz's minus.
+        assert_eq!(wheel_pixels(&mut rest, 0, 120), Some((40, 0)));
+        assert_eq!(wheel_pixels(&mut rest, 120, 0), Some((0, -40)));
+        // A trackpad's single point (3 units) is one pixel; smaller steps add up.
+        assert_eq!(wheel_pixels(&mut rest, 0, -3), Some((-1, 0)));
+        assert_eq!(wheel_pixels(&mut rest, 0, 2), None);
+        assert_eq!(wheel_pixels(&mut rest, 0, 2), Some((1, 0)));
+        assert!(rest.1.abs() < 0.5);
+    }
+
+    #[test]
+    fn arrows_and_function_keys_carry_their_flags() {
+        assert!(key_flags(0x7E).contains(CGEventFlags::MaskNumericPad | CGEventFlags::MaskSecondaryFn));
+        assert_eq!(key_flags(0x52), CGEventFlags::MaskNumericPad);
+        assert_eq!(key_flags(0x7A), CGEventFlags::MaskSecondaryFn);
+        assert_eq!(key_flags(0x00), CGEventFlags::empty());
     }
 }

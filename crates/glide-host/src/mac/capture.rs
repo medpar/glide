@@ -16,14 +16,55 @@ use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::CVPixelBuffer;
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_screen_capture_kit::*;
+use std::ffi::c_void;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::warn;
 
-/// A captured frame. CoreVideo buffers may be used from any thread.
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceIncrementUseCount(surface: *mut c_void);
+    fn IOSurfaceDecrementUseCount(surface: *mut c_void);
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    fn CVPixelBufferGetIOSurface(buffer: &CVPixelBuffer) -> *mut c_void;
+}
+
+/// A captured frame, kept as it was for as long as it's held: the window
+/// server reuses a frame's surface for a later frame unless it is marked in
+/// use, which a reference alone doesn't do. Refinement encodes the same frame
+/// again up to a second later, so that would mix old and new pictures.
 pub struct Frame(pub CFRetained<CVPixelBuffer>);
-// SAFETY: CVPixelBuffers are thread-safe reference-counted objects.
+
+impl Frame {
+    fn hold(buffer: CFRetained<CVPixelBuffer>) -> Frame {
+        // SAFETY: the surface (if any) lives as long as the buffer.
+        unsafe {
+            let surface = CVPixelBufferGetIOSurface(&buffer);
+            if !surface.is_null() {
+                IOSurfaceIncrementUseCount(surface);
+            }
+        }
+        Frame(buffer)
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        // SAFETY: undoes `hold` on the same surface.
+        unsafe {
+            let surface = CVPixelBufferGetIOSurface(&self.0);
+            if !surface.is_null() {
+                IOSurfaceDecrementUseCount(surface);
+            }
+        }
+    }
+}
+
+// SAFETY: CVPixelBuffers and IOSurfaces are thread-safe reference-counted objects.
 unsafe impl Send for Frame {}
 
 pub type OnAudio = Box<dyn Fn(&CMSampleBuffer) + Send + Sync>;
@@ -57,7 +98,7 @@ define_class!(
             } else if kind == SCStreamOutputType::Screen && frame_complete(sample) {
                 // SAFETY: CoreMedia getter on a valid sample buffer.
                 if let Some(image) = unsafe { sample.image_buffer() } {
-                    *shared.latest.lock().unwrap() = Some(Frame(image));
+                    *shared.latest.lock().unwrap() = Some(Frame::hold(image));
                     (shared.wake)();
                 }
             }
