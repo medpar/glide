@@ -13,8 +13,7 @@ use anyhow::Result;
 use glide_core::*;
 use objc2_core_video::{
     CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -105,7 +104,7 @@ impl Pipeline {
     }
     fn encode(&mut self, frame: &Frame, at_us: u64, key: bool) -> Result<Option<(Vec<u8>, bool)>> {
         match self {
-            Pipeline::Vt(e) => e.encode(&frame.0, at_us, key),
+            Pipeline::Vt(e) => e.encode(frame.buffer(), at_us, key),
             Pipeline::Soft(s) => {
                 let Soft { enc, y, u, v } = &mut **s;
                 let (w, h) = (enc.width, enc.height);
@@ -149,7 +148,7 @@ fn build_pipeline(pixels: (u32, u32), target: Option<(u32, u32)>, codecs: &[Code
 
 /// NV12 (video range) to the I420 planes OpenH264 takes.
 fn split_nv12(frame: &Frame, w: usize, h: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) -> bool {
-    let buf = &frame.0;
+    let buf = frame.buffer();
     // SAFETY: the buffer is locked while its planes are read, within their strides.
     unsafe {
         if CVPixelBufferLockBaseAddress(buf, CVPixelBufferLockFlags::ReadOnly) != 0 {
@@ -390,10 +389,11 @@ pub fn run(rx: Receiver<Ev>, tx: Sender<Ev>, emit: Emit, input: Sender<InputCmd>
                     }
                 }
                 AgentCmd::Unlock(_) => {
-                    // Typing a password into the Mac's lock screen isn't possible
-                    // for an app; people unlock it themselves.
+                    // A saved password isn't typed for people on a Mac: its lock
+                    // screen is shown and takes the viewer's typing like any
+                    // window, so they type the password themselves.
                     if !told_unlock {
-                        info!("unlocking this Mac from the viewer isn't supported");
+                        info!("unlocking with a saved password isn't offered on a Mac");
                         told_unlock = true;
                     }
                 }
