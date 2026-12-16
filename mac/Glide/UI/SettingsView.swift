@@ -44,7 +44,7 @@ private struct GeneralSettings: View {
                         updater?.automaticallyDownloadsUpdates = v
                     }
                 LabeledContent("Version \(Bundle.main.shortVersion)") {
-                    Button("Check Now") { updater?.checkForUpdates() }
+                    Button("Check Now") { AppDelegate.shared?.checkForUpdates() }
                         .disabled(updater == nil)
                 }
             }
