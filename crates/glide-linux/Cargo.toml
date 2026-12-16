@@ -1,0 +1,20 @@
+[package]
+name = "glide-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Glide for Linux: the GTK 4 / libadwaita app that connects to other computers and shares this one"
+
+[[bin]]
+name = "glide-linux"
+path = "src/main.rs"
+
+[dependencies]
+glide-core.workspace = true
+glide-client.workspace = true
+anyhow.workspace = true
+
+# GTK, libadwaita and GStreamer only exist on Linux; elsewhere the crate
+# builds an empty program, so `cargo build` at the workspace root still works.
+[target.'cfg(target_os = "linux")'.dependencies]

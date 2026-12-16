@@ -1,5 +1,6 @@
 //! glide-release keygen <key-file>
 //! glide-release sign-windows <key-file> <exe> <version> <url>   (prints windows.json)
+//! glide-release sign <channel> <key-file> <file> <version> <url>   (prints <channel>.json: windows-client, linux-x86_64, linux-aarch64)
 //! glide-release pubkey <key-file>
 //! glide-release sign-mac <key-file> <zip> <version> <build> <url> <min-macos>   (prints appcast.xml)
 //! glide-release report-keygen <key-file>   (prints the public key PCs seal health reports to)
@@ -42,6 +43,19 @@ fn main() -> Result<()> {
             let msg = format!("glide-update|windows|{version}|{sha}");
             let sig = URL_SAFE_NO_PAD.encode(k.sign(msg.as_bytes()).to_bytes());
             let m = serde_json::json!({ "version": version, "url": url, "sha256": sha, "size": exe.len(), "sig": sig });
+            println!("{}", serde_json::to_string_pretty(&m)?);
+        }
+        Some("sign") => {
+            // Any other app that updates itself from a signed manifest (glide_core::update).
+            let channel = a.get(2).context("channel")?;
+            let k = load(a.get(3).context("key file")?)?;
+            let file = std::fs::read(a.get(4).context("file")?)?;
+            let version = a.get(5).context("version")?;
+            let url = a.get(6).context("url")?;
+            let sha = glide_core::update::sha256_hex(&file);
+            let sig = URL_SAFE_NO_PAD.encode(k.sign(glide_core::update::signed_message(channel, version, &sha).as_bytes()).to_bytes());
+            let m = glide_core::update::Manifest { version: version.clone(), url: url.clone(), sha256: sha, size: file.len() as u64, sig };
+            glide_core::update::verify(&m, channel, &URL_SAFE_NO_PAD.encode(k.verifying_key().to_bytes()))?;
             println!("{}", serde_json::to_string_pretty(&m)?);
         }
         Some("sign-mac") => {

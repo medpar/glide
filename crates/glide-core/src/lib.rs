@@ -1,18 +1,22 @@
 //! Glide core: protocol, end-to-end crypto, relay + direct (QUIC) transports and
-//! the authentication / pairing handshake shared by the Mac client and the
-//! Windows host.
+//! the authentication / pairing handshake shared by every client (Mac, Windows,
+//! Linux, iPhone) and every host (Windows, Mac, Linux).
 
 pub mod audio;
 pub mod auth;
 pub mod crypto;
 pub mod files;
+pub mod keys;
 pub mod p2p;
+pub mod platform;
 pub mod proto;
 pub mod relay;
 pub mod session;
 pub mod stun;
+pub mod update;
 pub mod ws;
 
+pub use platform::Platform;
 pub use proto::*;
 
 use std::sync::OnceLock;
