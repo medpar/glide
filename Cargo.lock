@@ -1547,7 +1547,6 @@ version = "1.3.3"
 dependencies = [
  "anyhow",
  "async-channel",
- "base64 0.22.1",
  "bytes",
  "glide-client",
  "glide-core",
@@ -1557,9 +1556,7 @@ dependencies = [
  "gstreamer-video",
  "gtk4",
  "libadwaita",
- "libc",
  "openh264",
- "serde",
  "serde_json",
  "tokio",
 ]

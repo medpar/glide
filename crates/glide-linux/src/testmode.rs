@@ -279,7 +279,12 @@ impl SessionTest {
             }
 
             let Some(s) = weak.upgrade() else { return };
-            let clip = s.clipboard_sync().local_text().await.unwrap_or_default();
+            // What the PC sent back, and what reached this computer's clipboard
+            // (only while the window is in front, which needs a seat).
+            let clip = s.clipboard_sync().remote_text().unwrap_or_default();
+            let local = s.clipboard_sync().local_text().await.unwrap_or_default();
+            let active = s.window.is_active();
+            let seat = gdk::Display::default().and_then(|d| d.default_seat()).is_some();
             shot(&s.window, "06-session");
             drop(s);
             // The rest of the measuring time, then full screen on the PC's second screen (1920 × 1080).
@@ -302,14 +307,17 @@ impl SessionTest {
             };
             println!("{}", s.report());
             println!(
-                "TEST probe input_to_decoded_ms(min/median/max)={} input_to_drawn_ms={} probes={} missed={} clipboard={:?}",
+                "TEST probe input_to_decoded_ms(min/median/max)={} input_to_drawn_ms={} probes={} missed={} clipboard_from_pc={:?} local_clipboard={:?} window_active={} seat={}",
                 stat(&probe.decoded_ms.borrow()),
                 stat(&probe.shown_ms.borrow()),
                 cfg.probes,
                 fails,
-                clip
+                clip,
+                local,
+                active,
+                seat
             );
-            let ok_clip = clip == "remote: hello from linux";
+            let ok_clip = clip == "remote: hello from linux" && (!active || local == clip);
             let ok_frames = s.is_connected();
             let ok_probe = cfg.probes == 0 || !probe.decoded_ms.borrow().is_empty();
             s.window.close();
@@ -323,6 +331,3 @@ impl SessionTest {
         });
     }
 }
-
-#[allow(dead_code)]
-fn _types(_: gdk::Texture) {}

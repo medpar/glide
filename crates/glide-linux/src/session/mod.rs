@@ -109,7 +109,7 @@ struct TransferBar {
     label: gtk::Label,
     progress: gtk::ProgressBar,
     cancel: gtk::Button,
-    hide: RefCell<Option<glib::SourceId>>,
+    hide: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 #[derive(Default)]
@@ -437,7 +437,7 @@ impl Session {
                 label: t_label,
                 progress: t_progress,
                 cancel: t_cancel.clone(),
-                hide: RefCell::new(None),
+                hide: Rc::new(RefCell::new(None)),
             },
             fullscreen_button,
             actions,
@@ -1579,6 +1579,10 @@ impl Session {
         if !self.live() || !self.window.is_active() || self.shortcuts_inhibited.get() {
             return;
         }
+        // GDK needs a seat to ask for it (headless compositors may have none).
+        if gdk::Display::default().and_then(|d| d.default_seat()).is_none() {
+            return;
+        }
         if let Some(t) = self.window.surface().and_downcast::<gdk::Toplevel>() {
             t.inhibit_system_shortcuts(None::<&gdk::Event>);
             self.shortcuts_inhibited.set(true);
@@ -1848,8 +1852,9 @@ impl Session {
         }
         t.revealer.set_reveal_child(true);
         if hide_after > 0 {
-            let r = t.revealer.clone();
+            let (r, slot) = (t.revealer.clone(), t.hide.clone());
             let id = glib::timeout_add_local_once(std::time::Duration::from_secs(hide_after as u64), move || {
+                slot.take();
                 r.set_reveal_child(false);
             });
             t.hide.replace(Some(id));
