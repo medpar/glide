@@ -602,6 +602,9 @@ impl Engine {
         let Some(l) = &self.live else { return };
         let Some(ptr) = l.screen.take_pointer() else { return };
         if let Some(shape) = ptr.shape {
+            if self.cursor_shape.is_none() {
+                info!("pointer: a {}x{} picture", shape.width, shape.height);
+            }
             self.cursor_shape = Some(shape);
         }
         // Over an extra display, that display's stream sends the pointer.

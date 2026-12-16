@@ -43,7 +43,8 @@ jobs:
             libegl-mesa0 libgl1-mesa-dri libgbm1 \
             pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-            gvfs gvfs-backends gvfs-daemons libglib2.0-bin python3-gi gir1.2-glib-2.0 openssh-client
+            gvfs gvfs-backends gvfs-daemons libglib2.0-bin python3-gi gir1.2-glib-2.0 openssh-client \
+            adwaita-icon-theme mesa-utils
           gnome-shell --version
           pipewire --version | head -3
           mkdir -p "$RUNNER_TEMP/out"
@@ -122,6 +123,7 @@ jobs:
           wpctl status | sed -n '1,30p'
 
       - name: Install the host as a user service
+        id: host
         run: |
           glide=~/.local/lib/glide/glide
           mkdir -p ~/.local/lib/glide ~/.config/systemd/user
@@ -203,6 +205,9 @@ jobs:
 
           def on_owner(mimes):
               try:
+                  # Mutter sends the types as (as).
+                  if isinstance(mimes, tuple):
+                      mimes = mimes[0] if mimes else []
                   print("copied:", mimes, flush=True)
                   if "text/uri-list" in mimes:
                       files = read("text/uri-list").decode()
@@ -257,6 +262,7 @@ jobs:
           cat "$RUNNER_TEMP/out/clip-helper.log"
 
       - name: "Session: picture, input to picture, sound, clipboard both ways"
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: |
           set +e
           out=$RUNNER_TEMP/out
@@ -267,10 +273,30 @@ jobs:
           echo "--- clipboard helper"; cat "$out/clip-helper.log"
           grep -q 'clipboard echo: Some("from-linux-42")' "$out/cli-main.log" || { echo "FAIL: desktop to Mac clipboard"; code=1; }
           grep -q '^glide test' "$out/clip-seen.txt" || { echo "FAIL: Mac to desktop clipboard"; code=1; }
+          grep -q "cursor true" "$out/cli-main.log" || { echo "FAIL: no pointer"; code=1; }
           echo "--- host"; grep -h "capturing\|encoding\|screen\|PipeWire\|desktop:" ~/.local/state/glide/host.*.log | tail -20
           exit $code
 
+      - name: "Motion: frame rate of a full-screen animation"
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: |
+          set +e
+          out=$RUNNER_TEMP/out
+          # glxgears through Xwayland, full screen, rendered on the CPU like everything here.
+          export DISPLAY=:0 XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -1)
+          nohup glxgears -fullscreen > "$out/glxgears.log" 2>&1 &
+          gears=$!
+          sleep 3
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --state "$RUNNER_TEMP/cli" \
+            --seconds 2 --min-frames 2 --resolution 1920x1080 --scroll-test 6 --save-frame "$out/motion.bmp" > "$out/cli-motion.log" 2>&1
+          code=$?
+          kill $gears
+          cat "$out/cli-motion.log"
+          tail -3 "$out/glxgears.log"
+          exit $code
+
       - name: "Session: resizing, a second display"
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: |
           set +e
           out=$RUNNER_TEMP/out
@@ -287,6 +313,7 @@ jobs:
           exit $code
 
       - name: "SSH: a command and scp"
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: |
           set +e
           proxy="$PWD/target/release/glide-cli --relay $RELAY --password test-pw --state $RUNNER_TEMP/cli --ssh-proxy $ID"
@@ -300,6 +327,7 @@ jobs:
           exit $code
 
       - name: "Files: drop, paste, copy on Linux, shared folder"
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: |
           set +e
           out=$RUNNER_TEMP/out; ci=$RUNNER_TEMP/files; mkdir -p "$ci/share" "$ci/fetched"
@@ -334,6 +362,7 @@ jobs:
           exit $code
 
       - name: "GStreamer encoder path (x264enc stands in for VA-API)"
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: |
           set +e
           glide=~/.local/lib/glide/glide
@@ -350,6 +379,7 @@ jobs:
           exit $code
 
       - name: "Updates: glide --self-update, then the service's own check"
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: |
           set +e
           glide=~/.local/lib/glide/glide

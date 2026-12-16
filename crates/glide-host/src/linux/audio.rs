@@ -139,6 +139,14 @@ fn format() -> Pod {
     })
 }
 
+/// Sets the flag when dropped.
+struct Defer(Arc<AtomicBool>);
+
+impl Drop for Defer {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Whether the default output is muted, as WirePlumber says.
 fn muted() -> bool {
@@ -165,9 +173,19 @@ fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u32) -> 
     let stream = pw::Stream::new(&lp, "glide-sound", &props, &EVENTS, sh)?;
     stream.data().stream.store(stream.raw(), Ordering::Release);
     stream.connect(pw::ID_ANY, pw::STREAM_FLAG_AUTOCONNECT | pw::STREAM_FLAG_MAP_BUFFERS, &[format()])?;
-    let mut is_muted = muted();
+    // WirePlumber is asked once a second, off this thread (it takes a few ms).
+    let mute = Arc::new(AtomicBool::new(muted()));
+    let done = Arc::new(AtomicBool::new(false));
+    let (m2, d2) = (mute.clone(), done.clone());
+    let _ = std::thread::Builder::new().name("sound-mute".into()).spawn(move || {
+        while !d2.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(1));
+            m2.store(muted(), Ordering::Relaxed);
+        }
+    });
+    let _done = Defer(done);
+    let mut is_muted = mute.load(Ordering::Relaxed);
     info!("sound: capturing the default output{}", if is_muted { " (muted)" } else { "" });
-    let mut last_mute_check = Instant::now();
     let mut pending: Vec<f32> = Vec::with_capacity(PACKET * 8);
     let mut last_data = Instant::now();
     let mut silent_run = SILENCE_HANGOVER;
@@ -177,13 +195,10 @@ fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u32) -> 
         if let Some(why) = sh.failed.lock().unwrap().take() {
             bail!("{why}");
         }
-        if last_mute_check.elapsed() >= Duration::from_secs(1) {
-            last_mute_check = Instant::now();
-            let now = muted();
-            if now != is_muted {
-                info!("sound: the output is {}", if now { "muted" } else { "on" });
-                is_muted = now;
-            }
+        let now = mute.load(Ordering::Relaxed);
+        if now != is_muted {
+            info!("sound: the output is {}", if now { "muted" } else { "on" });
+            is_muted = now;
         }
         let fresh = std::mem::take(&mut *sh.samples.lock().unwrap());
         if !fresh.is_empty() {
