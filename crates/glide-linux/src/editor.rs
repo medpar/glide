@@ -3,6 +3,7 @@
 use crate::app;
 use crate::store::{self, ClipboardMode, Pc, Resolution, Sound};
 use adw::prelude::*;
+use gtk::glib;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -72,7 +73,7 @@ fn show(pc: Pc, is_new: bool) -> Option<adw::Dialog> {
     display.add(&resize);
     page.add(&display);
 
-    let devices = adw::PreferencesGroup::builder().title("Devices & Audio").build();
+    let devices = adw::PreferencesGroup::builder().title("Devices &amp; Audio").build();
     let clipboard = adw::ComboRow::builder()
         .title("Clipboard mode")
         .model(&gtk::StringList::new(&ClipboardMode::ALL.map(|m| m.title())))
@@ -110,7 +111,7 @@ fn show(pc: Pc, is_new: bool) -> Option<adw::Dialog> {
             let store = app.store.borrow();
             let duplicate = store.pcs.iter().find(|p| p.host_id == store::digits(&text) && p.id != pc_id);
             match duplicate {
-                Some(d) if valid => id_group.set_description(Some(&format!("Already added as “{}”.", d.display_name()))),
+                Some(d) if valid => id_group.set_description(Some(&format!("Already added as “{}”.", glib::markup_escape_text(&d.display_name())))),
                 _ => id_group.set_description(Some(ID_HINT)),
             }
             if valid || !tried.get() {
