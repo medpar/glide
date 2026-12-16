@@ -85,6 +85,10 @@ impl Home {
             .width_request(360)
             .height_request(320)
             .build();
+        // Test runs: tall enough that dialogs show all their rows in screenshots.
+        if app::get().test.as_ref().is_some_and(|t| t.shots.is_some()) {
+            window.set_default_size(980, 820);
+        }
 
         let header = adw::HeaderBar::new();
         let add = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("Add PC").action_name("app.add-pc").build();

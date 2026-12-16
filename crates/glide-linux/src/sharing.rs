@@ -104,7 +104,7 @@ impl SharingPage {
         let page = adw::PreferencesPage::builder().title("Sharing").icon_name("preferences-system-sharing-symbolic").name("sharing").build();
 
         let top = adw::PreferencesGroup::new();
-        let switch = adw::SwitchRow::builder().title("Share this computer").build();
+        let switch = adw::SwitchRow::builder().title("Share this computer").use_markup(false).build();
         top.add(&switch);
         page.add(&top);
 
@@ -124,7 +124,7 @@ impl SharingPage {
         page.add(&info);
 
         let session_group = adw::PreferencesGroup::builder().visible(false).build();
-        let session_row = adw::ActionRow::builder().title("Connected").build();
+        let session_row = adw::ActionRow::builder().title("Connected").use_markup(false).build();
         let disconnect = gtk::Button::builder().label("Disconnect").valign(gtk::Align::Center).css_classes(["destructive-action"]).build();
         session_row.add_suffix(&disconnect);
         session_group.add(&session_row);

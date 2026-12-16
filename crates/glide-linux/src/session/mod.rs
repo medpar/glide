@@ -1406,7 +1406,7 @@ impl Session {
             let g = adw::PreferencesGroup::builder().title(title).build();
             for _ in 0..n {
                 let (k, v) = &values[i];
-                let row = adw::ActionRow::builder().title(k.as_str()).subtitle(v.as_str()).build();
+                let row = adw::ActionRow::builder().title(k.as_str()).subtitle(v.as_str()).use_markup(false).build();
                 row.add_css_class("property");
                 row.set_subtitle_selectable(true);
                 g.add(&row);
