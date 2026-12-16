@@ -31,7 +31,8 @@ enum Snapshots {
         // same view in a window of our own so the design can still be seen.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             let shown = NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }
-            print("sample windows: \(shown.map { "\($0.title) \(Int($0.frame.width))x\(Int($0.frame.height))" })")
+            // With window numbers, for `screencapture -l` of one window.
+            print("sample windows: \(shown.map { "\($0.title) \(Int($0.frame.width))x\(Int($0.frame.height)) #\($0.windowNumber)" })")
             fflush(stdout)
             guard !shown.contains(where: { $0.frame.width >= 600 }) else { return }
             let controller = NSHostingController(rootView: HomeView().frame(minWidth: 640, minHeight: 400))

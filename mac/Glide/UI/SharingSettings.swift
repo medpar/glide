@@ -2,7 +2,7 @@ import ServiceManagement
 import SwiftUI
 
 /// Settings › Sharing: what Glide Host is doing, polled every 2 s while the
-/// tab is in view.
+/// tab is on screen.
 final class SharingModel: ObservableObject {
     enum Registration { case off, on, needsApproval }
 
@@ -48,9 +48,10 @@ final class SharingModel: ObservableObject {
     }
 
     private func refresh() {
-        registration = Self.registration(GlideHost.agent.status)
+        let now = Self.registration(GlideHost.agent.status)
+        if now != registration { registration = now }
         guard registration == .on else {
-            status = nil
+            if status != nil { status = nil }
             unanswered = 0
             return
         }
@@ -79,8 +80,8 @@ final class SharingModel: ObservableObject {
                 guard let self else { return }
                 switch result {
                 case let .success(status):
-                    self.status = status
-                    self.unanswered = 0
+                    if status != self.status { self.status = status }
+                    if self.unanswered != 0 { self.unanswered = 0 }
                     done?(nil)
                 case let .failure(error as GlideHost.Failure) where error.message == GlideHost.Failure.notRunning.message:
                     self.status = nil
@@ -129,7 +130,8 @@ struct SharingSettings: View {
         }
         .formStyle(.grouped)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { model.start() }
+        // A closed Settings window lives on, without telling its views.
+        .background(OnScreen { $0 ? model.start() : model.stop() })
         .onDisappear { model.stop() }
         .sheet(isPresented: $settingPassword) {
             PasswordSheet(isNew: model.status?.has_password != true) { password, done in
@@ -238,6 +240,41 @@ struct SharingSettings: View {
         if s < 86400 { return "Used \(Int((s / 3600).rounded())) h ago" }
         let days = Int((s / 86400).rounded())
         return days == 1 ? "Used yesterday" : "Used \(days) days ago"
+    }
+}
+
+/// Says whether the view is on screen: in a window that is open and not
+/// covered, or hidden with the app.
+private struct OnScreen: NSViewRepresentable {
+    let changed: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe(changed) }
+    func updateNSView(_ view: Probe, context: Context) {}
+
+    final class Probe: NSView {
+        private let changed: (Bool) -> Void
+        private var observers: [NSObjectProtocol] = []
+
+        init(_ changed: @escaping (Bool) -> Void) {
+            self.changed = changed
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+        override func viewDidMoveToWindow() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return changed(false) }
+            for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] n in
+                    self?.changed(n.name != NSWindow.willCloseNotification && window?.occlusionState.contains(.visible) == true)
+                })
+            }
+            changed(window.occlusionState.contains(.visible))
+        }
     }
 }
 

@@ -94,12 +94,15 @@ jobs:
             open -n -a "$APP" --stdout "$T/$name.txt" --stderr "$T/$name.txt" --args -ApplePersistenceIgnoreState YES --show-sample "$@"
             for i in $(seq 1 14); do grep -q "sample windows" "$T/$name.txt" 2>/dev/null && break; sleep 0.5; done
             # Settings › Sharing asks Glide Host every 2 s.
-            sleep 3; screencapture -x "shots/$name.png"
+            sleep 3
+            # Settings alone, by its window number: the session's window may be in front.
+            wid=$(grep -o 'Sharing [0-9]*x[0-9]* #[0-9]*' "$T/$name.txt" | head -1 | sed 's/.*#//')
+            if [ -n "$wid" ]; then screencapture -x -o -l "$wid" "shots/$name.png"; else screencapture -x "shots/$name.png"; fi
             pkill -f -- "--show-sample" || true; sleep 1
           }
           session() {
             "$GLIDE" --connect $ID --password test-pw --relay http://127.0.0.1:8787 --identity-file "$T/identity" \
-              --quit-after 20 --save-frame "shots/session-$1-frame.png" > "$T/session-$1.txt" 2>&1 &
+              --quit-after ${2:-20} --save-frame "shots/session-$1-frame.png" > "$T/session-$1.txt" 2>&1 &
           }
           (cd server && npm ci --no-audit --no-fund)
           (cd server && npx wrangler dev --port 8787 --ip 127.0.0.1 > "$T/wrangler.log" 2>&1 &)
@@ -120,9 +123,11 @@ jobs:
           done
 
           # A session to it: the Mac's keyboard goes through as it is.
-          session mac
+          session mac 40
           sleep 10; screencapture -x shots/session-mac.png
+          "$HOST" --status | python3 -c "import json,sys; print('session:', json.load(sys.stdin)['session'])"
           name=sharing-connected-light shot --appearance light --settings --settings-tab sharing
+          name=sharing-connected-dark shot --appearance dark --settings --settings-tab sharing
           wait
           grep TEST "$T/session-mac.txt"
           grep TEST "$T/session-mac.txt" | grep -q "host_os=macOS_15.2 platform=mac"
