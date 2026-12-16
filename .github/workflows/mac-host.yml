@@ -2,7 +2,7 @@ name: mac-host
 
 # The Mac host on a real Mac: ScreenCaptureKit, VideoToolbox (or OpenH264),
 # Quartz input, the pointer, the clipboard both ways, SSH and files, against
-# a local relay. The runner's screen is 1024x768.
+# a local relay, on macOS 15 and 26. The runners' screens are 1024x768.
 
 on:
   push:
@@ -14,7 +14,11 @@ permissions:
 
 jobs:
   mac-host:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
@@ -52,7 +56,8 @@ jobs:
           # TCC grants for the test binary (the runner's own tools already have them).
           GLIDE="$PWD/target/release/glide"
           NOW=$(date +%s)
-          row() { echo "INSERT OR REPLACE INTO access VALUES('$1','$GLIDE',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$NOW,NULL,NULL,'UNUSED',$NOW);"; }
+          # Named columns: the table grows new ones between macOS versions.
+          row() { echo "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('$1', '$GLIDE', 1, 2, 4, 1, 0, $NOW);"; }
           SYS="/Library/Application Support/com.apple.TCC/TCC.db"
           USR="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
           for s in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
@@ -239,7 +244,7 @@ jobs:
       - name: Software encoder (OpenH264)
         run: |
           # What a Mac whose media engine fails falls back to.
-          pkill -f "glide --console"
+          pkill -f "glide --console" || true
           sleep 1
           GLIDE_SOFTWARE=1 nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" > logs/host-software.log 2>&1 &
           sleep 4
@@ -329,5 +334,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-host
+          name: mac-host-${{ matrix.os }}
           path: logs/
