@@ -8,11 +8,15 @@
 
 /* Begin PBXBuildFile section */
 		091142316C88A1C22ADEEDB8 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 869E5840A1264AACB130347E /* Renderer.swift */; };
+		1CC0726FFB75CF10FED04E20 /* io.github.medpar.glide.host.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 2DED3F9D6318D928F1410BF1 /* io.github.medpar.glide.host.plist */; };
 		28220CF645817A9A238996D4 /* PCEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D99367445168A75F75269D7 /* PCEditor.swift */; };
+		28DA1927CEAE063262C80D2D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */; };
+		2B0C6BFEBDB98FE0799FFB52 /* HostPlatform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EED09A4B9FFFDFA8E455452 /* HostPlatform.swift */; };
 		2FDD0EE060A5927F7C298183 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 955A3FCD006F8CCB2AB0366F /* Sparkle.framework */; };
 		30377495BA4038F6CE60B503 /* MicCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 809E8DF86938A8C4922FB88C /* MicCapture.swift */; };
 		3EC453528C1438BFE736A08D /* CameraCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB023F92A7AF4B9AEEB1DD6E /* CameraCapture.swift */; };
 		4A377B58B1FE9114AD8DC0B2 /* ClipboardSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */; };
+		4A9847B5F35FBF980B5B2D56 /* GlideHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB82B42914338727BADDF847 /* GlideHost.swift */; };
 		4CCAD7134C0ABA3FD3E1F3A8 /* SessionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D849397E28FA0142F71556 /* SessionOverlay.swift */; };
 		4F155600084DC935CC062A16 /* WakeOnLAN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 778E9FAC91E4DA9E6D196D8F /* WakeOnLAN.swift */; };
 		4FDF9FF633104BD563D8D345 /* KeyboardMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E906E2DC4360D1A23C9F62C /* KeyboardMapper.swift */; };
@@ -20,8 +24,10 @@
 		5C162239407DEAC3A7B7BB87 /* FilesSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3175588685936D633CA06CD2 /* FilesSession.swift */; };
 		6926A6D41A45DB0E8B092E1B /* SessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB34DECD5C7E8ACF7116774F /* SessionController.swift */; };
 		697BF9847D4B3CE3DC8E0180 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */; };
+		6AAD3D3FD0BBE34377752322 /* GlideHost.app in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 46C3C1901A5201686544B37E /* GlideHost.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		7A82909EC07C00892CCBBE62 /* RemoteSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0446DBB133D5388EC413C5 /* RemoteSession.swift */; };
 		85919A5F0D4B0FDF37C15540 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BBA96ED39A779B4F86C68B /* HomeView.swift */; };
+		86D691E7AEFD9FA573A15677 /* SharingSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9CB1A26D8002169A8B0CD19 /* SharingSettings.swift */; };
 		9CEA7822EB73D2EFD1DBB6D4 /* ShortcutTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DE569314DB384A714A669FD /* ShortcutTap.swift */; };
 		9CEAA3C6049F812937EDD905 /* ConnectionInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */; };
 		A72E87CDA3E78839040BB50D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */; };
@@ -38,6 +44,16 @@
 		F3AA06356C83157B17EEE210 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6020DD8867FEA5391442DC2C /* Models.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		332BC039DF988BC5161F4ADC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B2C87CDC4AB5959E237BDBE6 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DD796888BF0392D5FBE6CD16;
+			remoteInfo = GlideHost;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXCopyFilesBuildPhase section */
 		40AA9B0BD1D7ABEF30394861 /* Embed Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
@@ -50,15 +66,39 @@
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A92470F1E599A59BDA12E153 /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchAgents;
+			dstSubfolderSpec = 1;
+			files = (
+				1CC0726FFB75CF10FED04E20 /* io.github.medpar.glide.host.plist in CopyFiles */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F6044436480D8A68DCE203E1 /* Embed Dependencies */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LoginItems;
+			dstSubfolderSpec = 1;
+			files = (
+				6AAD3D3FD0BBE34377752322 /* GlideHost.app in Embed Dependencies */,
+			);
+			name = "Embed Dependencies";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		02BBA96ED39A779B4F86C68B /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		0DE569314DB384A714A669FD /* ShortcutTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutTap.swift; sourceTree = "<group>"; };
+		0EED09A4B9FFFDFA8E455452 /* HostPlatform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPlatform.swift; sourceTree = "<group>"; };
 		22AACB7C92F413896BBFF1B8 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
 		29D49F2182B835B6EAE59773 /* ExtraDisplayWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtraDisplayWindow.swift; sourceTree = "<group>"; };
+		2DED3F9D6318D928F1410BF1 /* io.github.medpar.glide.host.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = io.github.medpar.glide.host.plist; sourceTree = "<group>"; };
 		3175588685936D633CA06CD2 /* FilesSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesSession.swift; sourceTree = "<group>"; };
 		41DA4DDD592068505C8EFD1A /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snapshots.swift; sourceTree = "<group>"; };
+		46C3C1901A5201686544B37E /* GlideHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GlideHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4D99367445168A75F75269D7 /* PCEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCEditor.swift; sourceTree = "<group>"; };
 		5097F3A9B7ED136CC289BEE4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		50EB830B59C224C6EC80443E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -76,12 +116,14 @@
 		97C6EBB568AC2ADAFB1A70E0 /* Glide.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Glide.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9BE1BD37BA0804A19299A73C /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
 		C0D849397E28FA0142F71556 /* SessionOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionOverlay.swift; sourceTree = "<group>"; };
+		CB82B42914338727BADDF847 /* GlideHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlideHost.swift; sourceTree = "<group>"; };
 		CC11C6C5099E5FDADDE5D7DA /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
 		D514067F358D52DF2A1341EB /* TransferStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferStatus.swift; sourceTree = "<group>"; };
 		DE0446DBB133D5388EC413C5 /* RemoteSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSession.swift; sourceTree = "<group>"; };
 		E3CE94355AE822A3F1A3C1C8 /* ConnectionInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionInfo.swift; sourceTree = "<group>"; };
 		EB34DECD5C7E8ACF7116774F /* SessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionController.swift; sourceTree = "<group>"; };
 		ED780262C331CCBE70F32EDD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		F9CB1A26D8002169A8B0CD19 /* SharingSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingSettings.swift; sourceTree = "<group>"; };
 		FB023F92A7AF4B9AEEB1DD6E /* CameraCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCapture.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -151,15 +193,26 @@
 			isa = PBXGroup;
 			children = (
 				0DBDD1188172043B6B135611 /* Glide */,
+				A672C2F9BBD7136310E942E2 /* GlideHost */,
 				3282AC102F31764712025762 /* Frameworks */,
 				F0257EE2523A968F22A93828 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		A672C2F9BBD7136310E942E2 /* GlideHost */ = {
+			isa = PBXGroup;
+			children = (
+				2DED3F9D6318D928F1410BF1 /* io.github.medpar.glide.host.plist */,
+			);
+			path = GlideHost;
 			sourceTree = "<group>";
 		};
 		A6FFF277C78026800B39C8AF /* Core */ = {
 			isa = PBXGroup;
 			children = (
 				3175588685936D633CA06CD2 /* FilesSession.swift */,
+				CB82B42914338727BADDF847 /* GlideHost.swift */,
+				0EED09A4B9FFFDFA8E455452 /* HostPlatform.swift */,
 				6020DD8867FEA5391442DC2C /* Models.swift */,
 				DE0446DBB133D5388EC413C5 /* RemoteSession.swift */,
 				9BE1BD37BA0804A19299A73C /* SSH.swift */,
@@ -176,6 +229,7 @@
 				02BBA96ED39A779B4F86C68B /* HomeView.swift */,
 				4D99367445168A75F75269D7 /* PCEditor.swift */,
 				50EB830B59C224C6EC80443E /* SettingsView.swift */,
+				F9CB1A26D8002169A8B0CD19 /* SharingSettings.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -193,6 +247,7 @@
 			isa = PBXGroup;
 			children = (
 				97C6EBB568AC2ADAFB1A70E0 /* Glide.app */,
+				46C3C1901A5201686544B37E /* GlideHost.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -207,18 +262,40 @@
 				77037554F0EE7D44B0DB2A59 /* Build Rust core */,
 				CE014D1674B58123726B5048 /* Sources */,
 				A69B313BC2461CB831565779 /* Resources */,
+				A92470F1E599A59BDA12E153 /* CopyFiles */,
 				C1A45032CBB16193099EB372 /* Frameworks */,
 				40AA9B0BD1D7ABEF30394861 /* Embed Frameworks */,
+				F6044436480D8A68DCE203E1 /* Embed Dependencies */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				3F90CCD206C5270F0022B3DE /* PBXTargetDependency */,
 			);
 			name = Glide;
 			packageProductDependencies = (
 			);
 			productName = Glide;
 			productReference = 97C6EBB568AC2ADAFB1A70E0 /* Glide.app */;
+			productType = "com.apple.product-type.application";
+		};
+		DD796888BF0392D5FBE6CD16 /* GlideHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FD1D55A1A1DB0A8DF65A8600 /* Build configuration list for PBXNativeTarget "GlideHost" */;
+			buildPhases = (
+				4C36A864F1D2EB6E8F2795DB /* Sources */,
+				39A5670B4778E1738F3D8A60 /* Resources */,
+				BB63D64855ECB74E1F47BB4E /* Build the host */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = GlideHost;
+			packageProductDependencies = (
+			);
+			productName = GlideHost;
+			productReference = 46C3C1901A5201686544B37E /* GlideHost.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -247,11 +324,20 @@
 			projectRoot = "";
 			targets = (
 				936B9B754CEB2B9DB5C2DE7E /* Glide */,
+				DD796888BF0392D5FBE6CD16 /* GlideHost */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		39A5670B4778E1738F3D8A60 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				28DA1927CEAE063262C80D2D /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A69B313BC2461CB831565779 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -282,9 +368,35 @@
 			shellPath = /bin/sh;
 			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\ncd \"$SRCROOT/..\"\ncargo build --release -p glide-client --target aarch64-apple-darwin\n";
 		};
+		BB63D64855ECB74E1F47BB4E /* Build the host */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build the host";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\ncd \"$SRCROOT/..\"\ncargo build --release -p glide-host --target aarch64-apple-darwin\nmkdir -p \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH\"\ncp target/aarch64-apple-darwin/release/glide \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		4C36A864F1D2EB6E8F2795DB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		CE014D1674B58123726B5048 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -296,7 +408,9 @@
 				E3FDE83A245E8CED3E1B1121 /* ExtraDisplayWindow.swift in Sources */,
 				5C162239407DEAC3A7B7BB87 /* FilesSession.swift in Sources */,
 				B035BF7D5D4DE24211C739A6 /* GlideApp.swift in Sources */,
+				4A9847B5F35FBF980B5B2D56 /* GlideHost.swift in Sources */,
 				85919A5F0D4B0FDF37C15540 /* HomeView.swift in Sources */,
+				2B0C6BFEBDB98FE0799FFB52 /* HostPlatform.swift in Sources */,
 				4FDF9FF633104BD563D8D345 /* KeyboardMapper.swift in Sources */,
 				30377495BA4038F6CE60B503 /* MicCapture.swift in Sources */,
 				F3AA06356C83157B17EEE210 /* Models.swift in Sources */,
@@ -309,6 +423,7 @@
 				4CCAD7134C0ABA3FD3E1F3A8 /* SessionOverlay.swift in Sources */,
 				D6D20FDDD6143F4147AF99D3 /* SessionView.swift in Sources */,
 				B40D75E8EA61EAFC023AA424 /* SettingsView.swift in Sources */,
+				86D691E7AEFD9FA573A15677 /* SharingSettings.swift in Sources */,
 				9CEA7822EB73D2EFD1DBB6D4 /* ShortcutTap.swift in Sources */,
 				D788AB9493D4F8338C93DAB8 /* Snapshots.swift in Sources */,
 				C25E05D8F58BDBC9A0112D4F /* Store.swift in Sources */,
@@ -320,7 +435,36 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		3F90CCD206C5270F0022B3DE /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DD796888BF0392D5FBE6CD16 /* GlideHost */;
+			targetProxy = 332BC039DF988BC5161F4ADC /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		175901D89258A58631E60881 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				EXECUTABLE_NAME = "glide-host";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GlideHost/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.host;
+				PRODUCT_NAME = "Glide Host";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
 		2D90AB4995AD19DF6C5CCA3F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -356,6 +500,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 10303;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -374,7 +519,9 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				GLIDE_RELAY_URL = "https://relay.invalid";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.3.3;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -422,6 +569,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 10303;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -434,7 +582,9 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				GLIDE_RELAY_URL = "https://relay.invalid";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.3.3;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -455,18 +605,15 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 10303;
 				ENABLE_HARDENED_RUNTIME = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(SRCROOT)/Vendor",
 					"\"Vendor\"",
 				);
 				GENERATE_INFOPLIST_FILE = NO;
-				GLIDE_RELAY_URL = "https://relay.invalid";
 				INFOPLIST_FILE = Glide/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/aarch64-apple-darwin/release";
-				MARKETING_VERSION = 1.3.3;
 				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide;
 				PRODUCT_NAME = Glide;
@@ -483,18 +630,15 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 10303;
 				ENABLE_HARDENED_RUNTIME = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(SRCROOT)/Vendor",
 					"\"Vendor\"",
 				);
 				GENERATE_INFOPLIST_FILE = NO;
-				GLIDE_RELAY_URL = "https://relay.invalid";
 				INFOPLIST_FILE = Glide/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/aarch64-apple-darwin/release";
-				MARKETING_VERSION = 1.3.3;
 				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide;
 				PRODUCT_NAME = Glide;
@@ -502,6 +646,27 @@
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/GlideBridge";
 			};
 			name = Release;
+		};
+		9F1E9F9BFF51AACF3EF82B67 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				EXECUTABLE_NAME = "glide-host";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GlideHost/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.host;
+				PRODUCT_NAME = "Glide Host";
+				SDKROOT = macosx;
+			};
+			name = Debug;
 		};
 /* End XCBuildConfiguration section */
 
@@ -520,6 +685,15 @@
 			buildConfigurations = (
 				2D90AB4995AD19DF6C5CCA3F /* Debug */,
 				3EAF8C6732278D539BA26AB9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FD1D55A1A1DB0A8DF65A8600 /* Build configuration list for PBXNativeTarget "GlideHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9F1E9F9BFF51AACF3EF82B67 /* Debug */,
+				175901D89258A58631E60881 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

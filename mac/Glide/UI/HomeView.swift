@@ -167,7 +167,7 @@ struct HomeView: View {
             Table(list, selection: $listSelection) {
                 TableColumn("Name") { pc in
                     HStack(spacing: 10) {
-                        Thumbnail(image: showThumbnails ? store.thumbnail(pc.id) : nil, version: store.thumbnailVersion)
+                        Thumbnail(image: showThumbnails ? store.thumbnail(pc.id) : nil, version: store.thumbnailVersion, symbol: pc.symbol)
                             .frame(width: 40, height: 25)
                         Text(pc.displayName)
                     }
@@ -293,6 +293,7 @@ enum PCStatus {
 struct Thumbnail: View {
     let image: NSImage?
     let version: Int
+    var symbol = "pc"
 
     var body: some View {
         ZStack {
@@ -300,7 +301,7 @@ struct Thumbnail: View {
             if let image {
                 Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
             } else {
-                Image(systemName: "pc").font(.system(size: 22, weight: .ultraLight)).foregroundStyle(.tertiary)
+                Image(systemName: symbol).font(.system(size: 22, weight: .ultraLight)).foregroundStyle(.tertiary)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -380,7 +381,7 @@ struct PCTile<Actions: View>: View {
             LinearGradient(colors: [Color(red: 0.45, green: 0.55, blue: 0.71), Color(red: 0.2, green: 0.26, blue: 0.44)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
                 .overlay(alignment: .center) {
-                    Image(systemName: "pc").font(.system(size: 36, weight: .ultraLight)).foregroundStyle(.white.opacity(0.4)).offset(y: -10)
+                    Image(systemName: pc.symbol).font(.system(size: 36, weight: .ultraLight)).foregroundStyle(.white.opacity(0.4)).offset(y: -10)
                 }
         }
     }
