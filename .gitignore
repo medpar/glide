@@ -24,3 +24,4 @@ dist/
 
 # Release binaries (published by scripts/release.sh, not committed)
 server/public/dl/
+/.claude/worktrees/
