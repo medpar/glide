@@ -31,7 +31,12 @@ pub fn show(page: Option<&str>) -> Option<adw::PreferencesDialog> {
         return Some(d);
     }
     let settings = app.store.borrow().settings.clone();
-    let dialog = adw::PreferencesDialog::builder().title("Preferences").search_enabled(false).build();
+    let dialog = adw::PreferencesDialog::builder()
+        .title("Preferences")
+        .search_enabled(false)
+        .content_width(640)
+        .content_height(700)
+        .build();
 
     // General
     let general = adw::PreferencesPage::builder().title("General").icon_name("preferences-system-symbolic").name("general").build();

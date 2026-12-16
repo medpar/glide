@@ -95,8 +95,9 @@ jobs:
             "$H" "$X" "$H/.config" "$H/.local/state" "$H/.local/share" "$H/.cache" > "$T/env.sh"
           . "$T/env.sh"
           echo "{\"relay\": \"http://127.0.0.1:$RELAY_PORT\"}" > "$H/.config/glide/host.json"
-          # The host as the sharing service runs it, with a synthetic screen.
-          (target/release/glide --service --synthetic > "$T/host.out" 2>&1 &)
+          # The host as the sharing service runs it, with a synthetic screen
+          # that moves every frame, so frame rates and decode times are real.
+          (GLIDE_SYNTHETIC_MOTION=1 target/release/glide --service --synthetic > "$T/host.out" 2>&1 &)
           for i in $(seq 1 40); do [ -S "$X/glide/control.sock" ] && break; sleep 0.25; done
           # A throwaway password for this throwaway host, through the command line.
           printf 'test-pw' | target/release/glide --set-password > /dev/null
