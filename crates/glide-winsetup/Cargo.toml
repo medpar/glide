@@ -1,0 +1,28 @@
+[package]
+name = "glide-winsetup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "GlideConnectSetup.exe: installs Glide Connect for the current Windows user, updates it in place and uninstalls it"
+
+# The program alone; scripts/package-windows-client.sh appends the app to
+# it as GlideConnectSetup.exe, and an install keeps it as Uninstall.exe.
+[[bin]]
+name = "glide-connect-setup"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+flate2 = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,211 @@
+name: windows-client
+
+# Glide Connect, the Windows app that controls Glide hosts: builds
+# glide_native.dll, the app (WinUI 3, NativeAOT) and GlideConnectSetup.exe,
+# installs it for the runner's user and runs it against a local relay: with
+# the synthetic host (password, picture, sound, clipboard, input to picture,
+# full screen), then with the real host capturing this runner's screen. Then
+# an update to a "9.9.9" build when the app quits, and the uninstall.
+# Screenshots, result.json files and logs are in the glide-connect-e2e artifact.
+
+on:
+  push:
+    branches: [xp/windows-client]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_LOG: info,quinn=warn
+      RELAY: http://127.0.0.1:8795
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the host and the release tool
+        run: cargo build --release -p glide-host -p glide-tools
+
+      - name: Unit tests
+        run: cargo test --release -p glide-native -p glide-winsetup
+
+      - name: Build the app
+        run: |
+          dotnet publish windows\GlideConnect\GlideConnect.csproj -c Release -r win-x64 -p:Platform=x64 -o app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem app -File | Sort-Object Length -Descending | Select-Object -First 12 Name, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          "{0:N1} MiB in {1} files" -f ((Get-ChildItem app -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), (Get-ChildItem app -Recurse -File).Count
+          python -c "import shutil; shutil.make_archive('GlideConnect-app', 'zip', 'app')"
+
+      - name: Package
+        shell: bash
+        run: |
+          # Updates signed with a throwaway key; a "9.9.9" setup is the update.
+          export GLIDE_UPDATE_KEY=$(target/release/glide-release.exe keygen ci-update.key)
+          GLIDE_VERSION=9.9.9 scripts/package-windows-client.sh GlideConnect-app.zip update
+          scripts/package-windows-client.sh GlideConnect-app.zip dist
+          mkdir -p server/public/update
+          target/release/glide-release.exe sign windows-client ci-update.key update/GlideConnectSetup.exe 9.9.9 \
+            http://127.0.0.1:8796/GlideConnectSetup.exe > server/public/update/windows-client.json
+          cat server/public/update/windows-client.json
+
+      - name: Install
+        run: |
+          # A GUI-subsystem program: piping makes PowerShell wait for it.
+          dist\GlideConnectSetup.exe /silent | Out-Host
+          $dir = "$env:LOCALAPPDATA\Programs\Glide Connect"
+          $ok = $true
+          foreach ($f in "GlideConnect.exe", "glide_native.dll", "Uninstall.exe") {
+            if (-not (Test-Path "$dir\$f")) { Write-Host "FAIL: no $f"; $ok = $false }
+          }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Glide Connect.lnk")) { Write-Host "FAIL: no Start menu shortcut"; $ok = $false }
+          $entry = Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlideConnect -ErrorAction SilentlyContinue
+          if (-not $entry) { Write-Host "FAIL: no entry in Installed apps"; $ok = $false }
+          $entry | Format-List DisplayName, DisplayVersion, Publisher, EstimatedSize, UninstallString | Out-String | Write-Host
+          Get-Content "$env:LOCALAPPDATA\Glide Connect\setup.log"
+          if (-not $ok) { exit 1 }
+
+      - name: Start the relay
+        working-directory: server
+        run: |
+          npm ci --no-audit --no-fund
+          Start-Process -FilePath "cmd.exe" -ArgumentList "/c","npx wrangler dev --port 8795 --ip 127.0.0.1 > ..\wrangler.log 2>&1" -WindowStyle Hidden
+          for ($i = 0; $i -lt 90; $i++) {
+            try { Invoke-WebRequest "$env:RELAY/v1/ping" -UseBasicParsing | Out-Null; Write-Host "relay up"; exit 0 } catch { Start-Sleep 1 }
+          }
+          Get-Content ..\wrangler.log
+          exit 1
+
+      - name: Desktop and audio
+        run: |
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate | Format-Table -AutoSize | Out-String | Write-Host
+          # Server runners leave Windows Audio stopped; desktop Windows runs it.
+          try { Set-Service AudioEndpointBuilder -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service AudioEndpointBuilder -ErrorAction SilentlyContinue } catch {}
+          try { Set-Service Audiosrv -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service Audiosrv -ErrorAction SilentlyContinue } catch {}
+          Get-Service AudioEndpointBuilder, Audiosrv | Format-Table -AutoSize | Out-String | Write-Host
+          exit 0
+
+      - name: Session with the synthetic host
+        run: |
+          $out = "$PWD\e2e\synthetic"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $pc = Start-Process -PassThru -FilePath target\release\glide.exe -ArgumentList "--console","--synthetic","--config","synthetic-host.json","--relay",$env:RELAY,"--password","test-pw" -RedirectStandardOutput synthetic-host.log -RedirectStandardError synthetic-host.err
+          for ($i = 0; $i -lt 30 -and -not (Test-Path synthetic-host.json); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          $id = (Get-Content synthetic-host.json | ConvertFrom-Json).host_id
+          # Sent to the PC when the session starts; the synthetic host copies it back.
+          Set-Clipboard -Value "glide-connect-42"
+          $env:GLIDE_CONNECT_TEST_OUT = $out
+          $env:GLIDE_CONNECT_TEST_RELAY = $env:RELAY
+          $env:GLIDE_CONNECT_TEST_ID = $id
+          $env:GLIDE_CONNECT_TEST_PASSWORD = "test-pw"
+          $env:GLIDE_CONNECT_TEST_UI = "1"
+          $env:GLIDE_CONNECT_TEST_SECONDS = "4"
+          $env:GLIDE_CONNECT_TEST_PROBE = "10"
+          $env:GLIDE_CONNECT_TEST_FULLSCREEN = "1"
+          $app = Start-Process -PassThru -FilePath "$env:LOCALAPPDATA\Programs\Glide Connect\GlideConnect.exe"
+          $null = $app.Handle
+          if ($app.WaitForExit(240000)) { $code = $app.ExitCode } else { Stop-Process -Id $app.Id -Force; Write-Host "FAIL: the app didn't finish"; $code = 1 }
+          Stop-Process -Id $pc.Id -Force -ErrorAction SilentlyContinue
+          Get-Content "$out\result.json" -ErrorAction SilentlyContinue
+          $clip = Get-Clipboard
+          Write-Host "clipboard here after the session: $clip"
+          if ("$clip" -ne "remote: glide-connect-42") { Write-Host "FAIL: clipboard"; $code = 1 }
+          Get-Content "$out\data\Logs\*" -ErrorAction SilentlyContinue | Select-Object -Last 60
+          exit $code
+
+      - name: Session with the real host on this screen
+        run: |
+          $out = "$PWD\e2e\real"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Start-Process notepad
+          $pc = Start-Process -PassThru -FilePath target\release\glide.exe -ArgumentList "--console","--config","console-host.json","--relay",$env:RELAY,"--password","test-pw" -RedirectStandardOutput console-host.log -RedirectStandardError console-host.err
+          for ($i = 0; $i -lt 30 -and -not (Test-Path console-host.json); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          $id = (Get-Content console-host.json | ConvertFrom-Json).host_id
+          $env:GLIDE_CONNECT_TEST_OUT = $out
+          $env:GLIDE_CONNECT_TEST_RELAY = $env:RELAY
+          $env:GLIDE_CONNECT_TEST_ID = $id
+          $env:GLIDE_CONNECT_TEST_PASSWORD = "test-pw"
+          $env:GLIDE_CONNECT_TEST_SAME_MACHINE = "1"
+          $env:GLIDE_CONNECT_TEST_SECONDS = "4"
+          $env:GLIDE_CONNECT_TEST_PROBE = "6"
+          $app = Start-Process -PassThru -FilePath "$env:LOCALAPPDATA\Programs\Glide Connect\GlideConnect.exe"
+          $null = $app.Handle
+          if ($app.WaitForExit(240000)) { $code = $app.ExitCode } else { Stop-Process -Id $app.Id -Force; Write-Host "FAIL: the app didn't finish"; $code = 1 }
+          Stop-Process -Id $pc.Id -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name notepad -ErrorAction SilentlyContinue
+          Get-Content "$out\result.json" -ErrorAction SilentlyContinue
+          Get-Content "$out\data\Logs\*" -ErrorAction SilentlyContinue | Select-Object -Last 60
+          exit $code
+
+      - name: Update to 9.9.9 when the app quits
+        run: |
+          # The setup is served on its own: the relay serves files of 25 MiB at most.
+          Start-Process -FilePath python -ArgumentList "-m","http.server","8796","--bind","127.0.0.1","--directory","update" -WindowStyle Hidden
+          $data = "$env:LOCALAPPDATA\Glide Connect"
+          "{`"relay`": `"$env:RELAY`"}" | Out-File -Encoding ascii "$data\settings.json"
+          $app = Start-Process -PassThru -FilePath "$env:LOCALAPPDATA\Programs\Glide Connect\GlideConnect.exe"
+          for ($i = 0; $i -lt 90 -and -not (Test-Path "$data\Updates\GlideConnectSetup-9.9.9.exe"); $i++) { Start-Sleep 1 }
+          Start-Sleep 2
+          # Downloaded at launch; it installs once the app quits (or by itself
+          # if the app isn't in front).
+          if (-not $app.HasExited) { $app.CloseMainWindow() | Out-Null }
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlideConnect"
+          for ($i = 0; $i -lt 90; $i++) { $v = (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion; if ($v -eq "9.9.9") { break }; Start-Sleep 1 }
+          Get-Content "$data\setup.log"
+          Get-Content "$data\Logs\*" -ErrorAction SilentlyContinue | Select-Object -Last 30
+          Stop-Process -Name GlideConnect -ErrorAction SilentlyContinue
+          if ($v -ne "9.9.9") { Write-Host "FAIL: still $v"; exit 1 }
+          Write-Host "updated to $v"
+
+      - name: Uninstall
+        run: |
+          Stop-Process -Name GlideConnect -ErrorAction SilentlyContinue
+          $dir = "$env:LOCALAPPDATA\Programs\Glide Connect"
+          & "$dir\Uninstall.exe" /uninstall /silent | Out-Host
+          Start-Sleep 5
+          $ok = $true
+          if (Test-Path $dir) { Write-Host "FAIL: $dir is still there"; $ok = $false }
+          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Glide Connect.lnk") { Write-Host "FAIL: the shortcut is still there"; $ok = $false }
+          if (Test-Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlideConnect) { Write-Host "FAIL: the entry in Installed apps is still there"; $ok = $false }
+          Get-Content "$env:LOCALAPPDATA\Glide Connect\setup.log"
+          if (-not $ok) { exit 1 }
+
+      - name: Upload the app and the setup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glide-connect-app
+          path: |
+            GlideConnect-app.zip
+            dist/GlideConnectSetup.exe
+          if-no-files-found: ignore
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glide-connect-e2e
+          path: |
+            e2e/*/*.png
+            e2e/*/result.json
+            e2e/*/data/Logs/*
+            *-host.log
+            *-host.err
+            wrangler.log
+          if-no-files-found: ignore

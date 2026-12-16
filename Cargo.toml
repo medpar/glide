@@ -8,6 +8,7 @@ members = [
     "crates/glide-camera",
     "crates/glide-linux",
     "crates/glide-native",
+    "crates/glide-winsetup",
 ]
 
 [workspace.package]
