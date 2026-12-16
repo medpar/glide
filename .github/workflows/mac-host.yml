@@ -264,6 +264,102 @@ jobs:
           cat ~/Library/Logs/Glide/host.*.log | grep -E "starting|capturing|updated|WARN|ERROR" | head -20
           exit $code
 
+      - name: "Experiment: a virtual display"
+        continue-on-error: true
+        run: |
+          set +e
+          # CoreGraphics' private CGVirtualDisplay (as DeskPad and BetterDisplay
+          # use it): can a user process add a screen at the viewer's size, and
+          # does the host stream it when it's the main screen?
+          cat > vdisplay.swift <<'EOF'
+          import Foundation
+          import CoreGraphics
+          func cls(_ name: String) -> NSObject.Type { NSClassFromString(name) as! NSObject.Type }
+          func alloc(_ name: String) -> NSObject { cls(name).perform(NSSelectorFromString("alloc"))!.takeUnretainedValue() as! NSObject }
+          let (w, h) = (1920, 1080)
+          let desc = cls("CGVirtualDisplayDescriptor").init()
+          desc.setValue("Glide test", forKey: "name")
+          desc.setValue(w, forKey: "maxPixelsWide")
+          desc.setValue(h, forKey: "maxPixelsHigh")
+          desc.setValue(NSValue(size: NSSize(width: 527, height: 296)), forKey: "sizeInMillimeters")
+          desc.setValue(0x1234, forKey: "productID")
+          desc.setValue(0x5678, forKey: "vendorID")
+          desc.setValue(1, forKey: "serialNum")
+          desc.setValue(DispatchQueue.main, forKey: "queue")
+          let display = alloc("CGVirtualDisplay").perform(NSSelectorFromString("initWithDescriptor:"), with: desc)!.takeUnretainedValue() as! NSObject
+          typealias InitMode = @convention(c) (AnyObject, Selector, UInt, UInt, Double) -> Unmanaged<AnyObject>
+          let modeSel = NSSelectorFromString("initWithWidth:height:refreshRate:")
+          let modeObj = alloc("CGVirtualDisplayMode")
+          let mode = unsafeBitCast(modeObj.method(for: modeSel), to: InitMode.self)(modeObj, modeSel, UInt(w), UInt(h), 60).takeUnretainedValue()
+          let settings = cls("CGVirtualDisplaySettings").init()
+          settings.setValue(0, forKey: "hiDPI")
+          settings.setValue([mode], forKey: "modes")
+          typealias Apply = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
+          let applySel = NSSelectorFromString("applySettings:")
+          let applied = unsafeBitCast(display.method(for: applySel), to: Apply.self)(display, applySel, settings)
+          let id = (display.value(forKey: "displayID") as! NSNumber).uint32Value
+          print("virtual display \(id): applied \(applied)")
+          Thread.sleep(forTimeInterval: 2)
+          // Make it the main screen: the old one moves to its right.
+          let old = CGMainDisplayID()
+          var config: CGDisplayConfigRef?
+          CGBeginDisplayConfiguration(&config)
+          CGConfigureDisplayOrigin(config, id, 0, 0)
+          CGConfigureDisplayOrigin(config, old, Int32(w), 0)
+          print("configured:", CGCompleteDisplayConfiguration(config, .forSession).rawValue)
+          var ids = [CGDirectDisplayID](repeating: 0, count: 8)
+          var n: UInt32 = 0
+          CGGetActiveDisplayList(8, &ids, &n)
+          for d in ids.prefix(Int(n)) {
+            print("display \(d): \(CGDisplayPixelsWide(d))x\(CGDisplayPixelsHigh(d))\(CGDisplayIsMain(d) != 0 ? " main" : "")")
+          }
+          fflush(stdout)
+          RunLoop.main.run(until: Date().addingTimeInterval(40))
+          EOF
+          swiftc -O vdisplay.swift -o vdisplay 2>&1 | tail -5
+          ./vdisplay > logs/vdisplay.log 2>&1 &
+          vd=$!
+          for i in $(seq 20); do grep -q "^display" logs/vdisplay.log && break; sleep 0.5; done
+          sleep 1
+          cat logs/vdisplay.log
+          nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" > logs/host-experiments.log 2>&1 &
+          sleep 4
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 6 --state cli \
+            --min-frames 2 --save-frame logs/vdisplay.bmp 2>&1 | grep -v " INFO " | tee logs/cli-vdisplay.log
+          kill $vd
+          sleep 2
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 3 --state cli \
+            --min-frames 2 2>&1 | grep -E "connected to|summary"
+
+      - name: The screen locked during a session
+        continue-on-error: true
+        run: |
+          set +e
+          pgrep -f "glide --console" > /dev/null || { nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" >> logs/host-experiments.log 2>&1 & sleep 4; }
+          cat > lock.swift <<'EOF'
+          import Foundation
+          import CoreGraphics
+          // What locking from the menu or a hot corner does (login.framework).
+          let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW)
+          typealias Lock = @convention(c) () -> Int32
+          if let f = dlsym(h, "SACLockScreenImmediate") { print("lock:", unsafeBitCast(f, to: Lock.self)()) }
+          Thread.sleep(forTimeInterval: 2)
+          let s = CGSessionCopyCurrentDictionary() as? [String: Any]
+          print("locked:", s?["CGSSessionScreenIsLocked"] ?? "no")
+          EOF
+          swiftc -O lock.swift -o lock 2>&1 | tail -5
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 14 --state cli \
+            --min-frames 2 --save-frame logs/locked.bmp > logs/cli-locked.log 2>&1 &
+          cli=$!
+          sleep 4
+          ./lock
+          wait $cli
+          grep -v " INFO " logs/cli-locked.log
+          # A viewer that connects while the Mac is locked, and types.
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 10 --state cli \
+            --min-frames 1 --save-frame logs/locked-new.bmp --probe 2 --probe-key 1e --probe-undo 0e 2>&1 | grep -v " INFO " | tee logs/cli-locked-new.log
+          sed 's/\x1b\[[0-9;]*m//g' logs/host-experiments.log | grep -vE " INFO glide_core| INFO glide::server: (path|direct)" | tail -25
+
       - name: Host status and logs
         if: always()
         run: |

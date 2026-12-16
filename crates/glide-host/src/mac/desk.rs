@@ -11,6 +11,7 @@ use objc2_foundation::{NSArray, NSURL};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use tracing::warn;
 
 pub struct MacDesk {
     home: PathBuf,
@@ -106,7 +107,7 @@ impl Desk for MacDesk {
                             if let Some(mut e) = child.stderr.take() {
                                 let _ = std::io::Read::read_to_string(&mut e, &mut err);
                             }
-                            eprintln!("the shared folders couldn't be mounted: {}", err.trim());
+                            warn!("the shared folders couldn't be mounted: {}", err.trim());
                         }
                         *slot = None;
                         return;
