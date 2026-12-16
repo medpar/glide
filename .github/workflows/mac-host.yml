@@ -236,6 +236,18 @@ jobs:
           cat logs/cli-share.log
           exit $code
 
+      - name: Software encoder (OpenH264)
+        run: |
+          # What a Mac whose media engine fails falls back to.
+          pkill -f "glide --console"
+          sleep 1
+          GLIDE_SOFTWARE=1 nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" > logs/host-software.log 2>&1 &
+          sleep 4
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 5 --state cli \
+            --min-frames 2 --save-frame logs/software.bmp 2>&1 | grep -v " INFO " | tee logs/cli-software.log
+          grep -q '"encoder":"OpenH264' logs/cli-software.log
+          grep -q "RESULT: OK" logs/cli-software.log
+
       - name: The sharing service
         run: |
           set +e
