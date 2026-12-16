@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Glide host: the remote PC side (Windows service + agent, synthetic test host elsewhere)"
+description = "Glide host: the computer being reached (Windows service + agent, macOS sharing helper, Linux user service, synthetic test host)"
 
 [[bin]]
 name = "glide"
@@ -88,6 +88,12 @@ windows = { version = "0.61", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The macOS host (src/mac).
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Linux host (src/linux).
 
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 wry = "0.58"

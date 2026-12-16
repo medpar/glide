@@ -1,0 +1,19 @@
+[package]
+name = "glide-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Native core of Glide for Windows (the WinUI 3 app): the client C API, D3D11 video, WASAPI sound and input"
+
+# glide_native.dll, loaded by the C# app with P/Invoke.
+[lib]
+name = "glide_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+glide-core.workspace = true
+glide-client.workspace = true
+anyhow.workspace = true
+
+[target.'cfg(windows)'.dependencies]
