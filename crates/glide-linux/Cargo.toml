@@ -10,6 +10,12 @@ description = "Glide for Linux: the GTK 4 / libadwaita app that connects to othe
 name = "glide-linux"
 path = "src/main.rs"
 
+[features]
+default = ["openh264"]
+# The built-in H.264 decoder (OpenH264, compiled from source): the last
+# resort when neither VA-API nor GStreamer's software decoders can do it.
+openh264 = ["dep:openh264"]
+
 [dependencies]
 glide-core.workspace = true
 glide-client.workspace = true
@@ -17,4 +23,20 @@ anyhow.workspace = true
 
 # GTK, libadwaita and GStreamer only exist on Linux; elsewhere the crate
 # builds an empty program, so `cargo build` at the workspace root still works.
+# GTK 4.14, libadwaita 1.5 and GStreamer 1.24 (GNOME 46, Ubuntu 24.04) are the
+# newest APIs used.
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+gst = { package = "gstreamer", version = "0.25", features = ["v1_24"] }
+gst-app = { package = "gstreamer-app", version = "0.25", features = ["v1_24"] }
+gst-video = { package = "gstreamer-video", version = "0.25", features = ["v1_24"] }
+gst-allocators = { package = "gstreamer-allocators", version = "0.25", features = ["v1_24"] }
+async-channel = "2"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+base64.workspace = true
+libc = "0.2"
+openh264 = { workspace = true, optional = true }

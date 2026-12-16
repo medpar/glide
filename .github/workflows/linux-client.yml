@@ -1,0 +1,223 @@
+name: linux-client
+
+# Glide for Linux (crates/glide-linux) on Ubuntu 24.04 runners:
+# - build the app and the host, run the unit tests;
+# - a sharing service with a synthetic screen on a local relay, and the app in
+#   a headless Wayland compositor (Weston): screenshots of every window, a
+#   session with typing, clipboard and timed clicks, once per software decoder;
+# - install.sh into a scratch home, --update, --uninstall;
+# - the tarballs for x86_64 and aarch64, as artifacts (without a relay-url).
+# The runners have no GPU, so VA-API (hardware decoding) can't run here.
+
+on:
+  push:
+    branches: [xp/linux-client]
+    paths: ["crates/**", "linux/**", "scripts/package-linux.sh", "server/src/**", "Cargo.*", ".github/workflows/linux-client.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-client-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RELAY_PORT: "8794"
+  DEPS: >-
+    libgtk-4-dev libadwaita-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+    libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+    gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-tools weston dbus
+    adwaita-icon-theme fonts-cantarell desktop-file-utils appstream
+
+jobs:
+  x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends $DEPS
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build
+        run: |
+          cargo build --release -p glide-linux -p glide-host
+          ls -l target/release/glide target/release/glide-linux
+
+      - name: Unit tests
+        run: cargo test --release -p glide-linux
+
+      - name: Lint the desktop file and metadata
+        run: |
+          desktop-file-validate linux/io.github.medpar.Glide.desktop
+          appstreamcli validate --no-net --explain linux/io.github.medpar.Glide.metainfo.xml || true
+          sh -n linux/install.sh && sh -n scripts/package-linux.sh
+
+      # linux/glide-host.service belongs to the Linux host's branch; until that
+      # is merged, a stand-in with the same command (never committed here).
+      - name: Sharing service unit
+        run: |
+          if git fetch -q --depth 1 origin xp/linux-host 2> /dev/null && git cat-file -e FETCH_HEAD:linux/glide-host.service 2> /dev/null; then
+            git show FETCH_HEAD:linux/glide-host.service > linux/glide-host.service
+            echo "unit from xp/linux-host"
+          else
+            printf '%s\n' '[Unit]' 'Description=Glide sharing service' 'After=graphical-session.target' \
+              '[Service]' 'ExecStart=%h/.local/lib/glide/glide --service' 'Restart=on-failure' \
+              '[Install]' 'WantedBy=default.target' > linux/glide-host.service
+            echo "stand-in unit"
+          fi
+          cat linux/glide-host.service
+
+      - name: Local relay
+        working-directory: server
+        run: |
+          npm ci --no-audit --no-fund
+          (npx wrangler dev --port $RELAY_PORT --ip 127.0.0.1 > "$RUNNER_TEMP/wrangler.log" 2>&1 &)
+          for i in $(seq 1 90); do curl -sf http://127.0.0.1:$RELAY_PORT/v1/ping > /dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/wrangler.log"; exit 1
+
+      - name: Sharing service and compositor
+        run: |
+          T="$RUNNER_TEMP/t"; H="$T/home"; X="$T/xdg"
+          mkdir -p "$H/.config/glide" "$X" shots && chmod 700 "$X" "$H/.config/glide"
+          echo "{\"relay\": \"http://127.0.0.1:$RELAY_PORT\"}" > "$H/.config/glide/host.json"
+          # The host as the sharing service runs it, with a synthetic screen.
+          (HOME="$H" XDG_RUNTIME_DIR="$X" target/release/glide --service --synthetic > "$T/host.out" 2>&1 &)
+          for i in $(seq 1 40); do [ -S "$X/glide/control.sock" ] && break; sleep 0.25; done
+          # A throwaway password for this throwaway host, through the command line.
+          printf 'test-pw' | HOME="$H" XDG_RUNTIME_DIR="$X" target/release/glide --set-password > /dev/null
+          for i in $(seq 1 40); do
+            HOME="$H" XDG_RUNTIME_DIR="$X" target/release/glide --status > "$T/status.json"
+            python3 -c "import json,sys; sys.exit(0 if json.load(open('$T/status.json'))['online'] else 1)" && break
+            sleep 0.5
+          done
+          python3 -c "import json; s = json.load(open('$T/status.json')); print({k: s[k] for k in ('online', 'has_password', 'allow_new_devices', 'version')})"
+          echo "HOST_ID=$(python3 -c "import json; print(json.load(open('$T/status.json'))['id'].replace(' ', ''))")" >> "$GITHUB_ENV"
+          weston --version
+          for flags in "--renderer=pixman" "--use-pixman" ""; do
+            (XDG_RUNTIME_DIR="$X" weston --backend=headless $flags --width=1920 --height=1080 \
+              --socket=wayland-glide --idle-time=0 > "$T/weston.log" 2>&1 &)
+            for i in $(seq 1 40); do [ -S "$X/wayland-glide" ] && break; sleep 0.25; done
+            [ -S "$X/wayland-glide" ] && { echo "weston $flags"; break; }
+            cat "$T/weston.log"
+          done
+          ls -l "$X"
+
+      - name: App with the GStreamer decoder (light)
+        run: |
+          T="$RUNNER_TEMP/t"; mkdir -p shots/gst-light
+          env HOME="$T/home" XDG_RUNTIME_DIR="$T/xdg" WAYLAND_DISPLAY=wayland-glide GDK_BACKEND=wayland GTK_A11Y=none \
+            GLIDE_RELAY=http://127.0.0.1:$RELAY_PORT GLIDE_TEST_SHOTS="$PWD/shots/gst-light" GLIDE_TEST_CONNECT=$HOST_ID \
+            GLIDE_TEST_PASSWORD=test-pw GLIDE_TEST_SECONDS=12 GLIDE_DECODER=gst GLIDE_AUDIO_SINK="fakesink sync=true" \
+            timeout 180 dbus-run-session -- target/release/glide-linux 2>&1 | tee shots/gst-light/app.log
+          grep '^TEST' shots/gst-light/app.log >> "$GITHUB_STEP_SUMMARY"
+          grep -q '^TEST result OK' shots/gst-light/app.log
+
+      - name: App with the built-in OpenH264 decoder (dark)
+        if: ${{ !cancelled() }}
+        run: |
+          T="$RUNNER_TEMP/t"; mkdir -p shots/openh264-dark
+          env HOME="$T/home" XDG_RUNTIME_DIR="$T/xdg" WAYLAND_DISPLAY=wayland-glide GDK_BACKEND=wayland GTK_A11Y=none \
+            ADW_DEBUG_COLOR_SCHEME=prefer-dark \
+            GLIDE_RELAY=http://127.0.0.1:$RELAY_PORT GLIDE_TEST_SHOTS="$PWD/shots/openh264-dark" GLIDE_TEST_CONNECT=$HOST_ID \
+            GLIDE_TEST_PASSWORD=test-pw GLIDE_TEST_SECONDS=12 GLIDE_DECODER=openh264 GLIDE_AUDIO_SINK="fakesink sync=true" \
+            timeout 180 dbus-run-session -- target/release/glide-linux 2>&1 | tee shots/openh264-dark/app.log
+          grep '^TEST' shots/openh264-dark/app.log >> "$GITHUB_STEP_SUMMARY"
+          grep -q '^TEST result OK' shots/openh264-dark/app.log
+
+      - name: Logs
+        if: ${{ always() }}
+        run: |
+          T="$RUNNER_TEMP/t"
+          mkdir -p shots/logs
+          cp "$T"/*.out "$T"/*.log "$T/home/.local/state/glide/"*.log shots/logs/ 2> /dev/null || true
+          tail -n 40 shots/logs/* || true
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: linux-shots
+          path: shots
+          retention-days: 14
+
+      - name: Package and install into a scratch home
+        run: |
+          scripts/package-linux.sh x86_64 target/release/glide target/release/glide-linux dist
+          tar -tzf dist/glide-linux-x86_64.tar.gz
+          # A second tarball with a made-up relay-url, only for this test.
+          T="$RUNNER_TEMP/install"; I="$T/home"; mkdir -p "$I"
+          printf 'https://relay.example.test\n' > "$T/relay-url"
+          scripts/package-linux.sh x86_64 target/release/glide target/release/glide-linux "$T/pkg" --relay-url-file "$T/relay-url"
+          tar -C "$T" -xzf "$T/pkg/glide-linux-x86_64.tar.gz"
+          run() { env -i HOME="$I" PATH="/usr/bin:/bin" "$@"; }
+          run sh "$T/glide/install.sh"
+          L="$I/.local/lib/glide"
+          for f in glide glide-linux install.sh version relay-url glide-host.service; do test -f "$L/$f"; done
+          test "$(readlink "$I/.local/bin/glide")" = "$L/glide"
+          grep -qx "Exec=\"$L/glide-linux\"" "$I/.local/share/applications/io.github.medpar.Glide.desktop"
+          desktop-file-validate "$I/.local/share/applications/io.github.medpar.Glide.desktop"
+          test -f "$I/.local/share/icons/hicolor/scalable/apps/io.github.medpar.Glide.svg"
+          test -f "$I/.config/systemd/user/glide-host.service"
+          run "$I/.local/bin/glide" --version
+          # --update is silent and keeps the relay-url this computer has.
+          printf 'https://other.example.test\n' > "$T/glide/relay-url"
+          out=$(run sh "$T/glide/install.sh" --update 2>&1)
+          test -z "$out"
+          grep -qx 'https://relay.example.test' "$L/relay-url"
+          run sh "$L/install.sh" --uninstall
+          test ! -e "$L" && test ! -e "$I/.local/bin/glide"
+          test ! -e "$I/.local/share/applications/io.github.medpar.Glide.desktop"
+          test ! -e "$I/.config/systemd/user/glide-host.service"
+          echo "install, update and uninstall: OK"
+          rm -rf "$T"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glide-linux-x86_64
+          path: dist/glide-linux-x86_64.tar.gz
+          retention-days: 14
+
+  aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends $DEPS
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build
+        run: cargo build --release -p glide-linux -p glide-host
+      - name: Unit tests
+        run: cargo test --release -p glide-linux
+      - name: Package
+        run: |
+          if git fetch -q --depth 1 origin xp/linux-host 2> /dev/null && git cat-file -e FETCH_HEAD:linux/glide-host.service 2> /dev/null; then
+            git show FETCH_HEAD:linux/glide-host.service > linux/glide-host.service
+          else
+            printf '%s\n' '[Unit]' 'Description=Glide sharing service' 'After=graphical-session.target' \
+              '[Service]' 'ExecStart=%h/.local/lib/glide/glide --service' 'Restart=on-failure' \
+              '[Install]' 'WantedBy=default.target' > linux/glide-host.service
+          fi
+          scripts/package-linux.sh aarch64 target/release/glide target/release/glide-linux dist
+          tar -tzf dist/glide-linux-aarch64.tar.gz
+          file target/release/glide-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glide-linux-aarch64
+          path: dist/glide-linux-aarch64.tar.gz
+          retention-days: 14
