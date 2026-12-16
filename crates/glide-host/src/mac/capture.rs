@@ -37,9 +37,13 @@ unsafe extern "C" {
 /// server reuses a frame's surface for a later frame unless it is marked in
 /// use, which a reference alone doesn't do. Refinement encodes the same frame
 /// again up to a second later, so that would mix old and new pictures.
-pub struct Frame(pub CFRetained<CVPixelBuffer>);
+pub struct Frame(CFRetained<CVPixelBuffer>);
 
 impl Frame {
+    pub fn buffer(&self) -> &CVPixelBuffer {
+        &self.0
+    }
+
     fn hold(buffer: CFRetained<CVPixelBuffer>) -> Frame {
         // SAFETY: the surface (if any) lives as long as the buffer.
         unsafe {

@@ -9,19 +9,16 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardWriting, NSWorkspace};
 use objc2_foundation::{NSArray, NSURL};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Command, Stdio};
 use tracing::warn;
 
 pub struct MacDesk {
     home: PathBuf,
-    /// mount_webdav while it mounts the shared folders.
-    mounting: Arc<Mutex<Option<Child>>>,
 }
 
 impl MacDesk {
     pub fn new() -> MacDesk {
-        MacDesk { home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp")), mounting: Arc::default() }
+        MacDesk { home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp")) }
     }
 
     /// Where shared folders are mounted: a folder of the user's (/Volumes
@@ -83,49 +80,30 @@ impl Desk for MacDesk {
         let name = if name.trim().is_empty() { "Glide".to_string() } else { name };
         let point = root.join(format!("{port}"));
         std::fs::create_dir_all(&point).with_context(|| format!("creating {}", point.display()))?;
-        // Mounting asks the WebDAV server for the folders, whose answers come
-        // from the viewer through this same helper: so it isn't waited for
-        // here. -S: never ask anything (the server has no password).
-        let child = Command::new("/sbin/mount_webdav")
+        // Mounting asks the WebDAV server for the folders, and the viewer
+        // answers through the very loop that called this: so it isn't waited
+        // for here. mount_webdav returns once its agent (which then serves the
+        // volume) has mounted it, or with an errno. -S: never ask anything.
+        let mut child = Command::new("/sbin/mount_webdav")
             .args(["-S", "-v", &name, &format!("http://127.0.0.1:{port}/")])
             .arg(&point)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .context("starting mount_webdav")?;
-        *self.mounting.lock().unwrap() = Some(child);
-        let mounting = self.mounting.clone();
-        std::thread::spawn(move || {
-            loop {
-                let mut slot = mounting.lock().unwrap();
-                let Some(child) = slot.as_mut() else { return };
-                match child.try_wait() {
-                    Ok(None) => {}
-                    Ok(Some(status)) => {
-                        if !status.success() {
-                            let mut err = String::new();
-                            if let Some(mut e) = child.stderr.take() {
-                                let _ = std::io::Read::read_to_string(&mut e, &mut err);
-                            }
-                            warn!("the shared folders couldn't be mounted: {}", err.trim());
-                        }
-                        *slot = None;
-                        return;
-                    }
-                    Err(_) => return,
-                }
-                drop(slot);
-                std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::spawn(move || match child.wait() {
+            Ok(s) if !s.success() => {
+                let why = s.code().map(|c| std::io::Error::from_raw_os_error(c).to_string()).unwrap_or_else(|| s.to_string());
+                warn!("the shared folders couldn't be mounted: {why}");
             }
+            Ok(_) => {}
+            Err(e) => warn!("the shared folders couldn't be mounted: {e}"),
         });
         Ok(point.display().to_string())
     }
 
     fn unmap_drive(&self, drive: &str) {
-        if let Some(mut child) = self.mounting.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
         unmount(Path::new(drive));
     }
 
