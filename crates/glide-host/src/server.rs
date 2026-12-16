@@ -457,7 +457,10 @@ impl Host {
         self.backend.session_ended();
         session.close(&reason);
         let mut active = self.active.lock().unwrap();
-        if active.as_ref().is_some_and(|(id, _)| *id == n) {
+        // Unless a newer session took its place. `disconnect` empties
+        // `active` before kicking this one, and the status must still clear:
+        // a session that seems open holds back updates.
+        if !active.as_ref().is_some_and(|(id, _)| *id != n) {
             *active = None;
             self.status.send_modify(|s| s.session = None);
         }
