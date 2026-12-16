@@ -100,9 +100,11 @@ jobs:
             if [ -n "$wid" ]; then screencapture -x -o -l "$wid" "shots/$name.png"; else screencapture -x "shots/$name.png"; fi
             pkill -f -- "--show-sample" || true; sleep 1
           }
+          # session NAME SECONDS [ARGS…]
           session() {
+            n=$1; s=$2; shift 2
             "$GLIDE" --connect $ID --password test-pw --relay http://127.0.0.1:8787 --identity-file "$T/identity" \
-              --quit-after ${2:-20} --save-frame "shots/session-$1-frame.png" > "$T/session-$1.txt" 2>&1 &
+              --quit-after $s --save-frame "shots/session-$n-frame.png" "$@" > "$T/session-$n.txt" 2>&1 &
           }
           (cd server && npm ci --no-audit --no-fund)
           (cd server && npx wrangler dev --port 8787 --ip 127.0.0.1 > "$T/wrangler.log" 2>&1 &)
@@ -122,10 +124,12 @@ jobs:
             name=sharing-on-$look shot --appearance $look --settings --settings-tab sharing
           done
 
-          # A session to it: the Mac's keyboard goes through as it is.
-          session mac 40
+          # A session to it: the Mac's keyboard goes through as it is. Halfway
+          # through, its window shrinks and Settings › Sharing shows beside it.
+          session mac 44 --resize-to 400x240
           sleep 10; screencapture -x shots/session-mac.png
           "$HOST" --status | python3 -c "import json,sys; print('session:', json.load(sys.stdin)['session'])"
+          sleep 13
           name=sharing-connected-light shot --appearance light --settings --settings-tab sharing
           name=sharing-connected-dark shot --appearance dark --settings --settings-tab sharing
           wait
@@ -139,7 +143,7 @@ jobs:
             launchctl setenv GLIDE_SYNTHETIC_OS "${os%%:*}"
             launchctl kickstart -k "$AGENT"
             for i in $(seq 1 30); do "$HOST" --status 2>/dev/null | grep -q '"online": *true' && break; sleep 1; done
-            session ${os##*:}; wait
+            session ${os##*:} 20; wait
             grep TEST "$T/session-${os##*:}.txt" | grep "platform=${os##*:}"
           done
 
