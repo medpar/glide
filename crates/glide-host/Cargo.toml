@@ -93,7 +93,14 @@ windows = { version = "0.61", features = [
 # The macOS host (src/mac).
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The Linux host (src/linux).
+# The Linux host (src/linux). It talks to GNOME over D-Bus (zbus, pure Rust)
+# and loads PipeWire and GStreamer at run time, so the binary starts, and SSH
+# and file transfer work, on a machine that has neither.
+zbus = "5"
+futures-util.workspace = true
+# Downloads updates from the relay (HTTPS, the system's certificates).
+rustls.workspace = true
+rustls-native-certs = "0.8"
 
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 wry = "0.58"

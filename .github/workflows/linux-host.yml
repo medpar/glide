@@ -1,0 +1,412 @@
+name: linux-host
+
+# The Linux host on a server without a monitor, as `glide --help` sets one up:
+# the user's systemd instance (linger), PipeWire, and the service starting a
+# headless GNOME Shell itself. A local relay and glide-cli stand in for the Mac.
+
+on:
+  push:
+    branches: [xp/linux-host]
+    paths: ["crates/**", "server/src/**", "Cargo.*", "linux/**", ".github/workflows/linux-host.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gnome:
+    name: GNOME host (x86_64, headless)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_LOG: info,quinn=warn
+      RELAY: http://127.0.0.1:8793
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install GNOME Shell, PipeWire and GStreamer
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            gnome-shell xwayland dbus-user-session dconf-service dconf-gsettings-backend dconf-cli \
+            libegl-mesa0 libgl1-mesa-dri libgbm1 \
+            pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gvfs gvfs-backends gvfs-daemons libglib2.0-bin python3-gi gir1.2-glib-2.0 openssh-client
+          gnome-shell --version
+          pipewire --version | head -3
+          mkdir -p "$RUNNER_TEMP/out"
+
+      - name: Build
+        run: |
+          cargo build --release -p glide-tools
+          pub=$(target/release/glide-release keygen "$RUNNER_TEMP/ci-update.key")
+          echo "GLIDE_UPDATE_KEY=$pub" >> "$GITHUB_ENV"
+          export GLIDE_UPDATE_KEY="$pub"
+          # The update: a "9.9.9" build in a release tarball the local relay serves.
+          GLIDE_VERSION=9.9.9 cargo build --release -p glide-host
+          pkg="$RUNNER_TEMP/pkg/glide"
+          mkdir -p "$pkg" server/public/dl server/public/update
+          cp target/release/glide "$pkg/glide"
+          echo 9.9.9 > "$pkg/version"
+          # A stand-in for the release's install.sh: installs the host, restarts the service.
+          cat > "$pkg/install.sh" <<'SH'
+          #!/bin/sh
+          set -e
+          here=$(cd "$(dirname "$0")" && pwd)
+          mkdir -p "$HOME/.local/lib/glide"
+          cp "$here/glide" "$HOME/.local/lib/glide/glide.new"
+          mv "$HOME/.local/lib/glide/glide.new" "$HOME/.local/lib/glide/glide"
+          echo "install.sh $*" > "$HOME/.local/lib/glide/installed-by-update"
+          systemctl --user try-restart glide-host.service || true
+          SH
+          chmod +x "$pkg/install.sh"
+          tar -czf server/public/dl/glide-linux-x86_64.tar.gz -C "$RUNNER_TEMP/pkg" glide
+          target/release/glide-release sign linux-x86_64 "$RUNNER_TEMP/ci-update.key" server/public/dl/glide-linux-x86_64.tar.gz 9.9.9 "$RELAY/dl/glide-linux-x86_64.tar.gz" > server/public/update/linux-x86_64.json
+          cat server/public/update/linux-x86_64.json
+          cargo build --release -p glide-host
+          target/release/glide --version
+          cargo build --release -p glide-client --features cli
+
+      - name: Unit tests
+        run: cargo test --release -p glide-core -p glide-host
+
+      - name: Start the local relay
+        working-directory: server
+        run: |
+          npm ci --no-audit --no-fund
+          nohup npx wrangler dev --port 8793 --ip 127.0.0.1 > "$RUNNER_TEMP/out/wrangler.log" 2>&1 &
+          for i in $(seq 90); do
+            if curl -sf "$RELAY/v1/ping" > /dev/null; then echo "relay up"; exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/out/wrangler.log"
+          exit 1
+
+      - name: Start the user's systemd instance, PipeWire and a sound
+        run: |
+          uid=$(id -u)
+          sudo loginctl enable-linger "$USER"
+          for i in $(seq 30); do [ -S "/run/user/$uid/systemd/private" ] && break; sleep 1; done
+          export XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          systemctl --user daemon-reload
+          systemctl --user start dbus.socket
+          for i in $(seq 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          systemctl --user start pipewire.socket pipewire-pulse.socket
+          systemctl --user start pipewire.service wireplumber.service pipewire-pulse.service
+          sleep 2
+          # A server has no sound card: a null sink, playing a tone.
+          pactl load-module module-null-sink sink_name=ci_speakers sink_properties=device.description=CI
+          pactl set-default-sink ci_speakers
+          python3 - "$RUNNER_TEMP/tone.wav" <<'PY'
+          import math, struct, sys, wave
+          w = wave.open(sys.argv[1], "wb")
+          w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+          w.writeframes(b"".join(struct.pack("<hh", s, s) for s in (int(9000 * math.sin(2 * math.pi * 440 * i / 48000)) for i in range(48000 * 20))))
+          PY
+          nohup sh -c 'while true; do paplay "$0"; done' "$RUNNER_TEMP/tone.wav" > /dev/null 2>&1 &
+          sleep 1
+          wpctl status | sed -n '1,30p'
+
+      - name: Install the host as a user service
+        run: |
+          glide=~/.local/lib/glide/glide
+          mkdir -p ~/.local/lib/glide ~/.config/systemd/user
+          cp target/release/glide "$glide"
+          # As a release does: the relay a fresh host uses.
+          echo "$RELAY" > ~/.local/lib/glide/relay-url
+          cp linux/glide-host.service ~/.config/systemd/user/
+          systemctl --user daemon-reload
+          systemctl --user enable --now glide-host.service
+          for i in $(seq 30); do "$glide" --status > /dev/null 2>&1 && break; sleep 1; done
+          echo test-pw | "$glide" --set-password
+          st=""
+          for i in $(seq 60); do
+            st=$("$glide" --status || true)
+            echo "$st" | grep -q '"online":true' && break
+            sleep 2
+          done
+          echo "$st"
+          echo "$st" | grep -q '"online":true' || { echo "FAIL: the host isn't online"; exit 1; }
+          echo "$st" | grep -q "\"relay\":\"$RELAY\"" || { echo "FAIL: the host isn't using relay-url"; exit 1; }
+          id=$(echo "$st" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"].replace(" ", ""))')
+          echo "ID=$id" >> "$GITHUB_ENV"
+          # The service starts GNOME Shell without screens.
+          up=""
+          for i in $(seq 120); do
+            if gdbus call --session --dest org.gnome.Mutter.RemoteDesktop --object-path /org/gnome/Mutter/RemoteDesktop \
+                 --method org.freedesktop.DBus.Properties.Get org.gnome.Mutter.RemoteDesktop Version > /dev/null 2>&1; then
+              up=yes; echo "GNOME Shell is up after ${i} s"; break
+            fi
+            sleep 1
+          done
+          systemctl --user --no-pager status glide-headless-shell.service | sed -n '1,12p' || true
+          "$glide" --status
+          [ -n "$up" ] || { echo "FAIL: no GNOME Shell"; exit 1; }
+
+      - name: Start a desktop app's clipboard (stand-in)
+        run: |
+          cat > "$RUNNER_TEMP/clip-helper.py" <<'PY'
+          # A desktop app's clipboard, through a Mutter remote desktop session of its own:
+          # logs what is copied, answers "glide test ..." from the Mac with "from-linux-42",
+          # and offers the files listed in OUT/offer-files.
+          import os, sys, threading, time
+          from gi.repository import Gio, GLib
+
+          out = sys.argv[1]
+          DEST, ROOT = "org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop"
+          SESSION = "org.gnome.Mutter.RemoteDesktop.Session"
+          TEXT = "text/plain;charset=utf-8"
+          bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+          def call(path, iface, method, args=None, reply=None):
+              return bus.call_with_unix_fd_list_sync(DEST, path, iface, method, args,
+                  GLib.VariantType(reply) if reply else None, Gio.DBusCallFlags.NONE, 10000, None, None)
+
+          path = None
+          for _ in range(180):
+              try:
+                  path = call(ROOT, DEST, "CreateSession", None, "(o)")[0].unpack()[0]
+                  break
+              except GLib.Error:
+                  time.sleep(1)
+          if not path:
+              sys.exit("no Mutter")
+          call(path, SESSION, "EnableClipboard", GLib.Variant("(a{sv})", ({},)))
+          print("ready", flush=True)
+          offer = {}
+
+          def set_offer(items):
+              global offer
+              offer = items
+              call(path, SESSION, "SetSelection", GLib.Variant("(a{sv})", ({"mime-types": GLib.Variant("as", list(items))},)))
+              print("offered", list(items), flush=True)
+              return False
+
+          def read(mime):
+              v, fds = call(path, SESSION, "SelectionRead", GLib.Variant("(s)", (mime,)), "(h)")
+              with os.fdopen(fds.get(v.unpack()[0]), "rb") as f:
+                  return f.read()
+
+          def on_owner(mimes):
+              try:
+                  print("copied:", mimes, flush=True)
+                  if "text/uri-list" in mimes:
+                      files = read("text/uri-list").decode()
+                      print("files:", files.split(), flush=True)
+                      open(os.path.join(out, "files-seen.txt"), "w").write(files)
+                  elif TEXT in mimes:
+                      text = read(TEXT).decode("utf-8", "replace")
+                      print("text:", repr(text), flush=True)
+                      if text.startswith("glide test"):
+                          open(os.path.join(out, "clip-seen.txt"), "w").write(text)
+                          GLib.idle_add(set_offer, {TEXT: b"from-linux-42", "UTF8_STRING": b"from-linux-42"})
+              except Exception as e:
+                  print("read failed:", e, flush=True)
+
+          def on_transfer(mime, serial):
+              data = offer.get(mime)
+              try:
+                  if data is None:
+                      call(path, SESSION, "SelectionWriteDone", GLib.Variant("(ub)", (serial, False)))
+                      return
+                  v, fds = call(path, SESSION, "SelectionWrite", GLib.Variant("(u)", (serial,)), "(h)")
+                  with os.fdopen(fds.get(v.unpack()[0]), "wb") as f:
+                      f.write(data)
+                  call(path, SESSION, "SelectionWriteDone", GLib.Variant("(ub)", (serial, True)))
+              except Exception as e:
+                  print("write failed:", e, flush=True)
+
+          def on_signal(conn, sender, obj, iface, name, params):
+              if name == "SelectionOwnerChanged":
+                  opts = params.unpack()[0]
+                  if not opts.get("session-is-owner", False):
+                      threading.Thread(target=on_owner, args=(opts.get("mime-types", []),), daemon=True).start()
+              elif name == "SelectionTransfer":
+                  threading.Thread(target=on_transfer, args=params.unpack(), daemon=True).start()
+
+          bus.signal_subscribe(None, SESSION, None, path, None, Gio.DBusSignalFlags.NONE, on_signal)
+
+          def poll():
+              trigger = os.path.join(out, "offer-files")
+              if os.path.exists(trigger):
+                  uris = ["file://" + p for p in open(trigger).read().split()]
+                  os.remove(trigger)
+                  set_offer({"x-special/gnome-copied-files": ("copy\n" + "\n".join(uris)).encode(),
+                             "text/uri-list": ("\r\n".join(uris) + "\r\n").encode()})
+              return True
+
+          GLib.timeout_add(200, poll)
+          GLib.MainLoop().run()
+          PY
+          nohup python3 -u "$RUNNER_TEMP/clip-helper.py" "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/clip-helper.log" 2>&1 &
+          for i in $(seq 30); do grep -q ready "$RUNNER_TEMP/out/clip-helper.log" && break; sleep 1; done
+          cat "$RUNNER_TEMP/out/clip-helper.log"
+
+      - name: "Session: picture, input to picture, sound, clipboard both ways"
+        run: |
+          set +e
+          out=$RUNNER_TEMP/out
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password test-pw --state "$RUNNER_TEMP/cli" \
+            --seconds 12 --min-frames 2 --resolution 1920x1080 --probe 10 --expect-audio --save-frame "$out/main.bmp" > "$out/cli-main.log" 2>&1
+          code=$?
+          cat "$out/cli-main.log"
+          echo "--- clipboard helper"; cat "$out/clip-helper.log"
+          grep -q 'clipboard echo: Some("from-linux-42")' "$out/cli-main.log" || { echo "FAIL: desktop to Mac clipboard"; code=1; }
+          grep -q '^glide test' "$out/clip-seen.txt" || { echo "FAIL: Mac to desktop clipboard"; code=1; }
+          echo "--- host"; grep -h "capturing\|encoding\|screen\|PipeWire\|desktop:" ~/.local/state/glide/host.*.log | tail -20
+          exit $code
+
+      - name: "Session: resizing, a second display"
+        run: |
+          set +e
+          out=$RUNNER_TEMP/out
+          # Something to show: the desktop's colour changes twice a second.
+          gsettings set org.gnome.desktop.background picture-options none
+          gsettings set org.gnome.desktop.background color-shading-type solid
+          ( for i in $(seq 60); do gsettings set org.gnome.desktop.background primary-color "#$(printf '%06x' $((RANDOM * 512)))"; sleep 0.5; done ) &
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --state "$RUNNER_TEMP/cli" \
+            --seconds 8 --min-frames 2 --resolution 1600x900 --resize 1280x720 --extra-display 1280x720 --save-frame "$out/resize.bmp" > "$out/cli-resize.log" 2>&1
+          code=$?
+          cat "$out/cli-resize.log"
+          wait
+          echo "--- host"; grep -h "capturing\|virtual monitor\|display 1\|resiz\|scale" ~/.local/state/glide/host.*.log | tail -20
+          exit $code
+
+      - name: "SSH: a command and scp"
+        run: |
+          set +e
+          proxy="$PWD/target/release/glide-cli --relay $RELAY --password test-pw --state $RUNNER_TEMP/cli --ssh-proxy $ID"
+          opts=(-o "ProxyCommand=$proxy" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=30)
+          said=$(ssh "${opts[@]}" x 'echo "hi from $(uname -s)"')
+          echo "ssh: $said"
+          code=0
+          [ "$said" = "hi from Linux" ] || { echo "FAIL: ssh"; code=1; }
+          echo "scp payload $RANDOM" > "$RUNNER_TEMP/scp.txt"
+          scp "${opts[@]}" "$RUNNER_TEMP/scp.txt" x:/tmp/glide-scp.txt && cmp "$RUNNER_TEMP/scp.txt" /tmp/glide-scp.txt && echo "scp: ok" || { echo "FAIL: scp"; code=1; }
+          exit $code
+
+      - name: "Files: drop, paste, copy on Linux, shared folder"
+        run: |
+          set +e
+          out=$RUNNER_TEMP/out; ci=$RUNNER_TEMP/files; mkdir -p "$ci/share" "$ci/fetched"
+          cli=(target/release/glide-cli --relay "$RELAY" --id "$ID" --state "$RUNNER_TEMP/cli")
+          echo "dropped from the Mac" > "$ci/drop-me.txt"
+          echo "pasted from the Mac" > "$ci/paste-me.txt"
+          code=0
+          "${cli[@]}" --files --send "$ci/drop-me.txt" --paste "$ci/paste-me.txt" | tee "$out/cli-files.log"; [ "${PIPESTATUS[0]}" = 0 ] || code=1
+          ls -la ~/Downloads
+          cmp "$ci/drop-me.txt" ~/Downloads/drop-me.txt || { echo "FAIL: dropped file not in Downloads"; code=1; }
+          sleep 1
+          grep -q "paste-me.txt" "$out/files-seen.txt" || { echo "FAIL: pasted file not on the clipboard"; code=1; }
+          # Copied in a Linux app, pasted on the Mac.
+          echo "copied on Linux" > "$ci/fetch-me.txt"
+          echo "$ci/fetch-me.txt" > "$out/offer-files"
+          sleep 2
+          "${cli[@]}" --files --fetch-to "$ci/fetched" | tee -a "$out/cli-files.log"; [ "${PIPESTATUS[0]}" = 0 ] || code=1
+          cmp "$ci/fetch-me.txt" "$ci/fetched/fetch-me.txt" || { echo "FAIL: fetch"; code=1; }
+          # The Mac's folder, mounted in Files.
+          echo "on the Mac" > "$ci/share/mac-file.txt"
+          "${cli[@]}" --files --share "$ci/share" --seconds 15 > "$out/cli-share.log" 2>&1 &
+          url=""
+          for i in $(seq 30); do url=$(grep -o 'shared as dav://[^ ]*' "$out/cli-share.log" | cut -d' ' -f3); [ -n "$url" ] && break; sleep 1; done
+          echo "shared folder: $url"
+          gio mount -l | grep -i dav
+          listing=$(gio list -h "$url" 2>&1; gio list -h "${url}Shared/" 2>&1)
+          echo "$listing"
+          echo "$listing" | grep -q "mac-file.txt" || { echo "FAIL: shared folder"; code=1; }
+          wait
+          cat "$out/cli-share.log"
+          echo "--- clipboard helper"; cat "$out/clip-helper.log"
+          exit $code
+
+      - name: "GStreamer encoder path (x264enc stands in for VA-API)"
+        run: |
+          set +e
+          glide=~/.local/lib/glide/glide
+          systemctl --user set-environment GLIDE_GST_ENCODER=x264enc
+          systemctl --user restart glide-host.service
+          for i in $(seq 60); do "$glide" --status 2>/dev/null | grep -q '"online":true' && break; sleep 1; done
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --state "$RUNNER_TEMP/cli" \
+            --seconds 6 --min-frames 2 --resolution 1280x720 --probe 5 --save-frame "$RUNNER_TEMP/out/gst.bmp" > "$RUNNER_TEMP/out/cli-gst.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/out/cli-gst.log"
+          grep -q "x264enc" "$RUNNER_TEMP/out/cli-gst.log" || { echo "FAIL: not encoded through GStreamer"; code=1; }
+          systemctl --user unset-environment GLIDE_GST_ENCODER
+          systemctl --user restart glide-host.service
+          exit $code
+
+      - name: "Updates: glide --self-update, then the service's own check"
+        run: |
+          set +e
+          glide=~/.local/lib/glide/glide
+          code=0
+          systemctl --user stop glide-host.service
+          "$glide" --self-update || code=1
+          v=$("$glide" --version)
+          echo "after --self-update: $v ($(cat ~/.local/lib/glide/installed-by-update))"
+          [ "$v" = 9.9.9 ] || { echo "FAIL: --self-update"; code=1; }
+          # Back to this build; the service finds 9.9.9 and installs it when idle.
+          cp target/release/glide "$glide"
+          rm -f ~/.local/lib/glide/installed-by-update
+          systemctl --user start glide-host.service
+          for i in $(seq 30); do "$glide" --status > /dev/null 2>&1 && break; sleep 1; done
+          "$glide" --check-update
+          st=""
+          for i in $(seq 90); do
+            st=$("$glide" --status 2>/dev/null)
+            echo "$st" | grep -q '"version":"9.9.9"' && break
+            sleep 2
+          done
+          echo "$st"
+          echo "$st" | grep -q '"version":"9.9.9"' || { echo "FAIL: the service didn't update itself"; code=1; }
+          exit $code
+
+      - name: Logs
+        if: always()
+        run: |
+          out=$RUNNER_TEMP/out; mkdir -p "$out/logs"
+          cp ~/.local/state/glide/*.log "$out/logs/" 2>/dev/null
+          journalctl --user --no-pager -u glide-host.service -u glide-headless-shell.service > "$out/logs/journal.txt" 2>&1 || true
+          [ -s "$out/logs/journal.txt" ] || journalctl --no-pager _UID=$(id -u) > "$out/logs/journal.txt" 2>&1 || true
+          ls -la "$out" "$out/logs"
+          tail -n 60 "$out/logs/journal.txt" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-host
+          path: ${{ runner.temp }}/out
+
+  arm:
+    name: Build and unit tests (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: |
+          cargo build --release -p glide-host
+          cargo build --release -p glide-client --features cli
+          target/release/glide --version
+          target/release/glide --help
+          file target/release/glide
+      - name: Unit tests
+        run: cargo test --release -p glide-core -p glide-host
