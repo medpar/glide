@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Native core of Glide for Windows (the WinUI 3 app): the client C API, D3D11 video, WASAPI sound and input"
+description = "Native core of Glide Connect, the Windows app: the client C API, hardware video decoding and presentation, WASAPI sound, keyboard, clipboard and updates"
 
 # glide_native.dll, loaded by the C# app with P/Invoke.
 [lib]
@@ -15,5 +15,41 @@ crate-type = ["cdylib", "rlib"]
 glide-core.workspace = true
 glide-client.workspace = true
 anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+openh264.workspace = true
+png.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+# For the `interface` macro (ISwapChainPanelNative), as in glide-camera.
+windows-core = "0.61"
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_Media_KernelStreaming",
+  "Win32_Media_MediaFoundation",
+  "Win32_Media_Multimedia",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }

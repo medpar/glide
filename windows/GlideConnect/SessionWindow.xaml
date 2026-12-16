@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="GlideConnect.SessionWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="Root">
+        <Grid.Resources>
+            <Style x:Key="BarButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Width" Value="40" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition x:Name="TitleRow" Height="32" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid x:Name="AppTitleBar">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="CaptionSpace" Width="138" />
+            </Grid.ColumnDefinitions>
+            <StackPanel x:Name="TitleDrag" Padding="12,0,0,0" Orientation="Horizontal" Spacing="10" Background="Transparent">
+                <Image Source="ms-appx:///Assets/Glide.png" Width="16" Height="16" VerticalAlignment="Center" />
+                <TextBlock x:Name="TitleText" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Style="{StaticResource BarButton}" ToolTipService.ToolTip="Full screen" Click="FullScreen_Click">
+                    <FontIcon Glyph="&#xE740;" FontSize="14" />
+                </Button>
+                <Button Style="{StaticResource BarButton}" ToolTipService.ToolTip="More options" Click="More_Click">
+                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <Grid x:Name="Stage" Grid.Row="1" Background="Black">
+            <Grid x:Name="Overlay" RequestedTheme="Dark" Background="#E61C1C1C">
+                <StackPanel Width="360" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
+                    <ProgressRing x:Name="Spinner" Width="32" Height="32" IsActive="True" />
+                    <TextBlock
+                        x:Name="OverlayTitle"
+                        HorizontalAlignment="Center"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap"
+                        Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock
+                        x:Name="OverlayDetail"
+                        HorizontalAlignment="Center"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <PasswordBox
+                        x:Name="PasswordInput"
+                        PlaceholderText="Password"
+                        PasswordChanged="PasswordInput_PasswordChanged"
+                        KeyDown="PasswordInput_KeyDown" />
+                    <TextBlock
+                        x:Name="PasswordWrong"
+                        HorizontalAlignment="Center"
+                        Text="That password didn't work. Try again."
+                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                    <StackPanel Margin="0,8,0,0" HorizontalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="CloseButton" MinWidth="100" Content="Cancel" Click="CloseButton_Click" />
+                        <Button x:Name="MainButton" MinWidth="100" Style="{StaticResource AccentButtonStyle}" Click="MainButton_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+
+            <!-- Full screen: Windows App's connection bar, pinned or shown at the top edge. -->
+            <Grid
+                x:Name="ConnectionBar"
+                Padding="4,0"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}"
+                BorderThickness="1,0,1,1"
+                CornerRadius="0,0,8,8"
+                Visibility="Collapsed"
+                PointerEntered="ConnectionBar_PointerEntered"
+                PointerExited="ConnectionBar_PointerExited">
+                <StackPanel Orientation="Horizontal">
+                    <ToggleButton
+                        x:Name="PinButton"
+                        Width="40"
+                        Height="32"
+                        Padding="0"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        IsChecked="True"
+                        ToolTipService.ToolTip="Pin the connection bar"
+                        Click="Pin_Click">
+                        <FontIcon Glyph="&#xE718;" FontSize="14" />
+                    </ToggleButton>
+                    <TextBlock x:Name="BarTitle" Margin="16,0" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <Button Style="{StaticResource BarButton}" ToolTipService.ToolTip="More options" Click="More_Click">
+                        <FontIcon Glyph="&#xE712;" FontSize="14" />
+                    </Button>
+                    <Button Style="{StaticResource BarButton}" ToolTipService.ToolTip="Minimize" Click="Minimize_Click">
+                        <FontIcon Glyph="&#xE921;" FontSize="14" />
+                    </Button>
+                    <Button Style="{StaticResource BarButton}" ToolTipService.ToolTip="Exit full screen" Click="FullScreen_Click">
+                        <FontIcon Glyph="&#xE73F;" FontSize="14" />
+                    </Button>
+                    <Button Style="{StaticResource BarButton}" ToolTipService.ToolTip="Disconnect" Click="Disconnect_Click">
+                        <FontIcon Glyph="&#xE8BB;" FontSize="14" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>
