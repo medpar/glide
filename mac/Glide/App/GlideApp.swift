@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private var pendingInstall: (() -> Void)?
     private var installTimer: Timer?
     private static let relaunchedKey = "relaunchedForUpdate"
+    private static let checkAfterUpdateKey = "checkAfterUpdate"
     static weak var shared: AppDelegate?
 
     var updater: SPUUpdater? { updaterController?.updater }
@@ -65,6 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         if UserDefaults.standard.bool(forKey: Self.relaunchedKey) {
             UserDefaults.standard.removeObject(forKey: Self.relaunchedKey)
             DispatchQueue.main.async { NSApp.hide(nil) }
+            // A newer release may have come out while this one waited to install.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.updater?.checkForUpdatesInBackground() }
+        }
+        if UserDefaults.standard.bool(forKey: Self.checkAfterUpdateKey) {
+            UserDefaults.standard.removeObject(forKey: Self.checkAfterUpdateKey)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.updater?.checkForUpdates() }
         }
         if let wait = UpdateTest.quitAfter {
             NSApp.windows.forEach { $0.orderOut(nil) }
@@ -86,6 +93,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         installTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.installIfIdle() }
         installIfIdle()
         return true
+    }
+
+    /// Check Now and Check for Updates…. While a downloaded update waits for
+    /// Glide to go idle, Sparkle ignores new checks, so install it now instead;
+    /// the relaunched Glide then checks for anything newer.
+    func checkForUpdates() {
+        guard let install = pendingInstall else {
+            updater?.checkForUpdates()
+            return
+        }
+        pendingInstall = nil
+        installTimer?.invalidate()
+        installTimer = nil
+        UserDefaults.standard.set(true, forKey: Self.checkAfterUpdateKey)
+        install()
     }
 
     func installIfIdle() {
@@ -164,7 +186,7 @@ struct GlideCommands: Commands {
     var body: some Commands {
         let _ = HomeWindow.register(openWindow)
         CommandGroup(after: .appInfo) {
-            Button("Check for Updates…") { updater?.checkForUpdates() }
+            Button("Check for Updates…") { AppDelegate.shared?.checkForUpdates() }
                 .disabled(updater == nil)
         }
         CommandGroup(replacing: .newItem) {
