@@ -108,6 +108,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// The Dock icon with no window showing brings the PC list back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag else { return true }
+        HomeWindow.show()
+        return false
+    }
+}
+
+/// The PC list ("main"). It goes away while a session is connected, so the
+/// session is the only window, and comes back when the last session closes.
+enum HomeWindow {
+    private static var open: OpenWindowAction?
+
+    static func register(_ action: OpenWindowAction) {
+        open = action
+    }
+
+    static var window: NSWindow? {
+        NSApp.windows.first { w in
+            guard let id = w.identifier?.rawValue else { return false }
+            return id == "main" || id.hasPrefix("main-")
+        }
+    }
+
+    static func hide() {
+        window?.orderOut(nil)
+    }
+
+    static func show() {
+        if let w = window {
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            open?(id: "main")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
 }
 
 /// Which session window is in front, for the Session menu.
@@ -125,6 +162,7 @@ struct GlideCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        let _ = HomeWindow.register(openWindow)
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { updater?.checkForUpdates() }
                 .disabled(updater == nil)

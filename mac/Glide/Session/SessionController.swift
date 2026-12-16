@@ -104,6 +104,8 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
     /// Per-second latency while frames flow (test report).
     private var testLatencies: [Double] = []
     private var closing = false
+    /// The PC list was put away when this session first connected.
+    private var hidHome = false
     private let displayLatency = RunningAverage()
     private let counterLock = NSLock()
     private var decodedFrames = 0
@@ -370,6 +372,11 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         window?.makeFirstResponder(sessionView)
         sessionView.syncLockKeys()
         stats.connected = true
+        // Connected: the session is the only window, as when Glide opens a PC.
+        if !hidHome {
+            hidHome = true
+            HomeWindow.hide()
+        }
     }
 
     // MARK: Fitting the PC to this window
@@ -759,6 +766,8 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         ConnectionInfoPanel.close(for: self)
         SessionController.open[pcID] = nil
         PCStore.shared.active.remove(pcID)
+        // The last session closed: back to the PC list.
+        if SessionController.open.isEmpty && !TestMode.active { HomeWindow.show() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { AppDelegate.shared?.installIfIdle() }
     }
 
