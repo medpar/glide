@@ -20,6 +20,8 @@ mod wake;
 mod engine;
 mod h264;
 mod server;
+#[cfg(unix)]
+mod service;
 mod ssh;
 mod synthetic;
 #[cfg(windows)]
