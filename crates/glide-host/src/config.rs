@@ -41,7 +41,7 @@ impl Default for HostConfig {
             identity: String::new(),
             password: String::new(),
             trusted: Vec::new(),
-            relay: glide_core::DEFAULT_RELAY.to_string(),
+            relay: glide_core::default_relay(),
             allow_new_devices: true,
             auto_update: true,
         }
@@ -77,7 +77,7 @@ impl ConfigStore {
             }
         };
         if cfg.relay.is_empty() {
-            cfg.relay = glide_core::DEFAULT_RELAY.to_string();
+            cfg.relay = glide_core::default_relay();
             dirty = true;
         }
         let store = Arc::new(ConfigStore { path: path.to_path_buf(), cfg: Mutex::new(cfg), identity, failures: Mutex::new(VecDeque::new()) });

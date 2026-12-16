@@ -42,7 +42,7 @@ pub struct ConnectConfig {
 impl Default for ConnectConfig {
     fn default() -> Self {
         ConnectConfig {
-            relay: DEFAULT_RELAY.into(),
+            relay: glide_core::default_relay(),
             host_id: String::new(),
             identity: String::new(),
             name: "Mac".into(),

@@ -77,6 +77,21 @@ pub const DEFAULT_RELAY: &str = match option_env!("GLIDE_RELAY_URL") {
     None => "https://relay.invalid",
 };
 
+/// The relay to use when the settings name none: `DEFAULT_RELAY`, except on
+/// Linux, whose release binaries are built on GitHub's runners without the
+/// relay's URL (it stays out of public artifacts): there the release packs a
+/// `relay-url` file next to them.
+pub fn default_relay() -> String {
+    #[cfg(target_os = "linux")]
+    if DEFAULT_RELAY == "https://relay.invalid" {
+        let file = std::env::current_exe().ok().and_then(|exe| std::fs::read_to_string(exe.with_file_name("relay-url")).ok());
+        if let Some(url) = file.as_deref().map(str::trim).filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+            return url.trim_end_matches('/').to_string();
+        }
+    }
+    DEFAULT_RELAY.to_string()
+}
+
 /// Monotonic microseconds on a clock shared by every process on the machine
 /// (time since boot), so the service and its session agent agree.
 #[cfg(windows)]
