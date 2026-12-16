@@ -82,7 +82,11 @@ jobs:
       - name: Start the host (real capture)
         run: |
           mkdir -p logs
-          # Something to type into: TextEdit, as large as the screen.
+          # Something to type into: TextEdit, with a caret that doesn't blink
+          # (a blinking caret changes the picture twice a second, and the
+          # latency probe needs a still screen).
+          defaults write -g NSTextInsertionPointBlinkPeriodOn -float 100000000
+          defaults write -g NSTextInsertionPointBlinkPeriodOff -float 100000000
           defaults write com.apple.TextEdit RichText -int 0
           defaults write com.apple.TextEdit WidthInChars -int 160
           defaults write com.apple.TextEdit HeightInChars -int 80
@@ -222,6 +226,7 @@ jobs:
             sleep 1
           done
           echo "mounted at: $mount_point"
+          for i in $(seq 20); do mount | grep -q "$mount_point" && break; sleep 0.5; done
           mount | grep -i webdav || true
           ls -la "$mount_point" "$mount_point/Shared" || true
           check "shared folder in Finder" $([ "$(cat "$mount_point/Shared/hello.txt" 2>/dev/null)" = "from the viewer" ]; echo $?)
@@ -229,11 +234,43 @@ jobs:
           cat logs/cli-share.log
           exit $code
 
+      - name: The sharing service
+        run: |
+          set +e
+          code=0
+          check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; code=1; fi; }
+          pkill -f "glide --console"
+          sleep 1
+          # As launchd runs it from the helper app: settings and socket in the user's Library.
+          nohup target/release/glide --service > logs/service.out 2>&1 &
+          for i in $(seq 20); do target/release/glide --status > /dev/null 2>&1 && break; sleep 0.5; done
+          target/release/glide --set-relay "$RELAY" > /dev/null
+          printf '%s' "$PW" | target/release/glide --set-password > /dev/null
+          sleep 3
+          st=$(target/release/glide --status)
+          echo "$st" | python3 -c 'import json,sys; s=json.load(sys.stdin); s.pop("id", None); print(json.dumps(s, indent=1))'
+          sid=$(echo "$st" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"].replace(" ", ""))')
+          check "permissions reported" $(echo "$st" | python3 -c 'import json,sys; p=json.load(sys.stdin)["permissions"]; sys.exit(0 if p["screen_recording"] in (True, False) else 1)'; echo $?)
+          target/release/glide-cli --relay "$RELAY" --id "$sid" --password "$PW" --seconds 3 --state cli-service --min-frames 2 | tee logs/cli-service.log
+          check "a session with the service" $(grep -q "RESULT: OK" logs/cli-service.log; echo $?)
+          # An update replaces the executable: once idle, the service makes way.
+          target/release/glide --check-update > /dev/null
+          sleep 2
+          check "keeps running while not updated" $(pgrep -f "glide --service" > /dev/null; echo $?)
+          cp target/release/glide target/release/glide.new && mv -f target/release/glide.new target/release/glide
+          target/release/glide --check-update > /dev/null
+          sleep 3
+          check "exits once replaced and idle" $(! pgrep -f "glide --service" > /dev/null; echo $?)
+          cat ~/Library/Logs/Glide/host.*.log | grep -E "starting|capturing|updated|WARN|ERROR" | head -20
+          exit $code
+
       - name: Host status and logs
         if: always()
         run: |
           pkill -f "glide --console" || true
+          pkill -f "glide --service" || true
           sleep 1
+          cp ~/Library/Logs/Glide/host.*.log logs/ 2>/dev/null || true
           grep -E "capturing|encoder|sound|clipboard|WARN|ERROR" logs/host.log | head -80 || true
           cp wrangler.log logs/ 2>/dev/null || true
 

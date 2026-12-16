@@ -105,9 +105,9 @@ impl Packer {
 
     fn push(&mut self, sample: &CMSampleBuffer) {
         let start = self.pending.len();
-        if !read_stereo(sample, &mut self.pending) {
+        if let Err(e) = read_stereo(sample, &mut self.pending) {
             if !self.warned {
-                warn!("sound capture: unexpected sample format");
+                warn!("sound capture: {e}");
                 self.warned = true;
             }
             return;
@@ -136,29 +136,37 @@ impl Packer {
     }
 }
 
-/// Appends a sample buffer's audio as interleaved stereo f32. False for a
-/// format ScreenCaptureKit doesn't deliver (it gives 32-bit float).
-fn read_stereo(sample: &CMSampleBuffer, out: &mut Vec<f32>) -> bool {
+/// Appends a sample buffer's audio as interleaved stereo f32.
+/// ScreenCaptureKit delivers 32-bit float, one buffer per channel.
+fn read_stereo(sample: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<(), String> {
     const FLOAT: u32 = 1; // kAudioFormatFlagIsFloat
     const NON_INTERLEAVED: u32 = 1 << 5; // kAudioFormatFlagIsNonInterleaved
     // SAFETY: CoreMedia getters on a valid sample buffer.
-    let Some(format) = (unsafe { sample.format_description() }) else { return false };
+    let format = unsafe { sample.format_description() }.ok_or("a sample without a format")?;
     let asbd = unsafe { CMAudioFormatDescriptionGetStreamBasicDescription(&format) };
     // SAFETY: CoreMedia returns a pointer into the format description, or null.
-    let Some(asbd) = (unsafe { asbd.as_ref() }) else { return false };
-    if asbd.mFormatFlags & FLOAT == 0 || asbd.mBitsPerChannel != 32 || asbd.mChannelsPerFrame == 0 {
-        return false;
+    let asbd = unsafe { asbd.as_ref() }.ok_or("a sample that isn't sound")?;
+    let (flags, bits, channels) = (asbd.mFormatFlags, asbd.mBitsPerChannel, asbd.mChannelsPerFrame as usize);
+    if flags & FLOAT == 0 || bits != 32 || channels == 0 {
+        return Err(format!("unexpected sample format (flags {flags:#x}, {bits} bits, {channels} channels)"));
     }
-    let channels = asbd.mChannelsPerFrame as usize;
-    // Room for an AudioBufferList with one buffer per channel.
-    let mut list = vec![0u64; 2 + channels * 2];
+    // First the size of the buffer list CoreMedia needs, then the list.
+    let mut needed = 0usize;
+    // SAFETY: only the size is asked for.
+    let status = unsafe {
+        sample.audio_buffer_list_with_retained_block_buffer(&mut needed, std::ptr::null_mut(), 0, None, None, 0, std::ptr::null_mut())
+    };
+    if status != 0 || needed == 0 {
+        return Err(format!("no sound in the sample ({status})"));
+    }
+    let mut list = vec![0u64; needed.div_ceil(8)];
     let mut block: *mut CMBlockBuffer = std::ptr::null_mut();
-    // SAFETY: `list` is large enough and 8-byte aligned; the retained block is released below.
+    // SAFETY: `list` holds `needed` bytes, 8-byte aligned; the retained block is released below.
     let status = unsafe {
         sample.audio_buffer_list_with_retained_block_buffer(
             std::ptr::null_mut(),
             list.as_mut_ptr().cast(),
-            list.len() * 8,
+            needed,
             None,
             None,
             kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
@@ -166,35 +174,37 @@ fn read_stereo(sample: &CMSampleBuffer, out: &mut Vec<f32>) -> bool {
         )
     };
     if status != 0 {
-        return false;
+        return Err(format!("reading the sound failed ({status})"));
     }
     let list = list.as_ptr() as *const AudioBufferList;
     // SAFETY: CoreMedia filled in the list; its buffers point into `block`, alive until released.
-    let ok = unsafe {
+    let result = unsafe {
         let n = (*list).mNumberBuffers as usize;
         let buffers = std::slice::from_raw_parts(std::ptr::addr_of!((*list).mBuffers) as *const AudioBuffer, n);
-        let floats = |b: &AudioBuffer| std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4);
-        if asbd.mFormatFlags & NON_INTERLEAVED != 0 && n >= 1 {
+        let floats = |b: &AudioBuffer| {
+            if b.mData.is_null() { &[][..] } else { std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4) }
+        };
+        if flags & NON_INTERLEAVED != 0 && n >= 1 {
             let left = floats(&buffers[0]);
             let right = if n >= 2 { floats(&buffers[1]) } else { left };
             for (l, r) in left.iter().zip(right) {
                 out.extend_from_slice(&[*l, *r]);
             }
-            true
+            Ok(())
         } else if n == 1 {
             for frame in floats(&buffers[0]).chunks_exact(channels) {
                 out.extend_from_slice(&[frame[0], frame[if channels > 1 { 1 } else { 0 }]]);
             }
-            true
+            Ok(())
         } else {
-            false
+            Err(format!("unexpected buffer layout ({n} buffers, flags {flags:#x})"))
         }
     };
     if !block.is_null() {
         // SAFETY: the block buffer CoreMedia retained for us.
         unsafe { objc2_core_foundation::CFRetained::from_raw(std::ptr::NonNull::new_unchecked(block)) };
     }
-    ok
+    result
 }
 
 #[repr(C)]
