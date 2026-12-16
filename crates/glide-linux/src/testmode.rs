@@ -286,16 +286,25 @@ impl SessionTest {
             let active = s.window.is_active();
             let seat = gdk::Display::default().and_then(|d| d.default_seat()).is_some();
             shot(&s.window, "06-session");
+            // Connection Information, then back to the picture.
+            s.show_info();
+            drop(s);
+            sleep(1500).await;
+            let Some(s) = weak.upgrade() else { return };
+            shot(&s.window, "07-connection-info");
+            if let Some(d) = s.window.visible_dialog() {
+                d.close();
+            }
             drop(s);
             // The rest of the measuring time, then full screen on the PC's second screen (1920 × 1080).
-            sleep(cfg.seconds.saturating_sub(5) * 1000).await;
+            sleep(cfg.seconds.saturating_sub(6) * 1000).await;
             let Some(s) = weak.upgrade() else { return };
             s.window.fullscreen();
             s.select_display(1);
             drop(s);
             sleep(3500).await;
             let Some(s) = weak.upgrade() else { return };
-            shot(&s.window, "07-session-fullscreen");
+            shot(&s.window, "08-session-fullscreen");
 
             let stat = |v: &[f64]| {
                 let mut v = v.to_vec();

@@ -1188,8 +1188,10 @@ impl Session {
                 glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
                     let _ = weak_view;
                     if let Some(t) = clock.timings(counter) {
+                        // Only when the compositor's presentation clock is ours
+                        // (CLOCK_MONOTONIC, as GNOME's is; headless Weston's isn't).
                         let shown = t.presentation_time();
-                        if t.is_complete() && shown > 0 {
+                        if t.is_complete() && shown >= decoded {
                             if let Some(s) = find(&pc_id) {
                                 let mut st = s.stats.borrow_mut();
                                 if st.present_us.len() < 200_000 {
@@ -1396,7 +1398,7 @@ impl Session {
         ]
     }
 
-    fn show_info(self: &Rc<Self>) {
+    pub fn show_info(self: &Rc<Self>) {
         let page = adw::PreferencesPage::new();
         let groups = [("Connection", 2usize), ("Network", 3), ("Display", 6)];
         let values = self.info_values();
