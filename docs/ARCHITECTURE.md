@@ -178,7 +178,8 @@ screens change.
   bitmap. A picture file copied in Finder goes as the picture. A clipboard of
   more than 30 MiB isn't sent: the relay takes messages of up to 32 MiB.
 * Sound: WASAPI loopback of the PC's default real output (never capturing a
-  virtual microphone cable), 48 kHz stereo, Opus in 10 ms packets (a pure-Rust
+  virtual microphone cable), silent while that output is muted (loopback
+  hears the mix before the mute), 48 kHz stereo, Opus in 10 ms packets (a pure-Rust
   libopus build) with a 500 ms silence hangover, out-of-order UDP reordering,
   a 20–75 ms zero-click jitter buffer with smooth clock-drift tracking, and
   `AVAudioEngine` with automatic AirPods A2DP ↔ HFP recovery.
