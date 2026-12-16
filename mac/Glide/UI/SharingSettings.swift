@@ -192,7 +192,9 @@ struct SharingSettings: View {
     /// Worded as Glide on Windows words it.
     @ViewBuilder private func statusLabel(_ s: SharingStatus) -> some View {
         if let session = s.session {
-            label("Connected to \(session.name)", .accentColor)
+            // Device names run up to 64 characters.
+            label("Connected to \(session.name)", .accentColor, oneLine: true)
+                .help(session.name)
         } else if let problem = s.problem, !problem.isEmpty {
             label(problem, .orange)
         } else if s.online {
@@ -202,11 +204,16 @@ struct SharingSettings: View {
         }
     }
 
-    private func label(_ text: String, _ dot: Color) -> some View {
+    private func label(_ text: String, _ dot: Color, oneLine: Bool = false) -> some View {
         HStack(spacing: 6) {
             Circle().fill(dot).frame(width: 8, height: 8)
-            Text(text).multilineTextAlignment(.trailing)
+            Text(text)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(oneLine ? 1 : nil)
+                .truncationMode(.tail)
         }
+        // Narrow enough to stay beside "Status", Disconnect included.
+        .frame(maxWidth: 274, alignment: .trailing)
     }
 
     @ViewBuilder private func permission(_ name: String, allowed: Bool, pane: String) -> some View {
