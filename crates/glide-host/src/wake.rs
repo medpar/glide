@@ -15,9 +15,18 @@ pub fn adapters() -> Vec<WakeAdapter> {
     }
 }
 
-/// The synthetic host reports one made-up adapter, so the path can be tested.
+/// The Mac and Linux hosts list their own adapters. The synthetic host
+/// reports one made-up adapter, so the path can be tested.
 #[cfg(not(windows))]
 pub fn adapters() -> Vec<WakeAdapter> {
+    #[cfg(target_os = "macos")]
+    if let Some(v) = crate::mac::wake_adapters() {
+        return v;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(v) = crate::linux::wake_adapters() {
+        return v;
+    }
     vec![WakeAdapter { mac: [0x02, 0, 0, 0x5e, 0, 0x01], ipv4: Some(([192, 168, 1, 20], 24)), wired: true, armed: true }]
 }
 
