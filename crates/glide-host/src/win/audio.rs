@@ -1,5 +1,7 @@
 //! The PC's sound: WASAPI loopback of the default output device, converted
 //! to 48 kHz stereo and sent as 10 ms Opus packets. Pure silence isn't sent.
+//! Loopback hears the mix before Windows applies the output's mute, so the
+//! mute is read here and a muted PC sends nothing.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,6 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use glide_core::audio::{CHANNELS, Encoder, FRAME, SAMPLE_RATE};
 use tracing::{info, warn};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
@@ -216,6 +219,10 @@ unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = pick_output_device(&devices)?;
         let id = device_id(&device);
+        let volume: Option<IAudioEndpointVolume> = device.Activate(CLSCTX_ALL, None).ok();
+        let is_muted = || volume.as_ref().is_some_and(|v| v.GetMute().is_ok_and(|m| m.as_bool()));
+        let mut muted = is_muted();
+        let mut last_mute_check = Instant::now();
 
         // Prefer letting Windows convert to 48 kHz stereo float.
         let want = WAVEFORMATEX {
@@ -250,7 +257,7 @@ unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u
             r?;
             fmt?
         };
-        info!("audio capture started ({fmt:?}, converted by Windows: {converted})");
+        info!("audio capture started ({fmt:?}, converted by Windows: {converted}, muted: {muted})");
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
 
@@ -268,6 +275,14 @@ unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u
                 break Ok(());
             }
             std::thread::sleep(Duration::from_millis(5));
+            if last_mute_check.elapsed() >= Duration::from_millis(100) {
+                last_mute_check = Instant::now();
+                let now = is_muted();
+                if now != muted {
+                    info!("audio capture: the PC's sound is {}", if now { "muted" } else { "on" });
+                    muted = now;
+                }
+            }
             loop {
                 let size = match capture.GetNextPacketSize() {
                     Ok(n) => n,
@@ -281,7 +296,7 @@ unsafe fn capture(stop: &AtomicBool, emit: &Emit, enc: &mut Encoder, seq: &mut u
                 let mut flags = 0u32;
                 capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
                 conv.clear();
-                if flags & BUFFER_SILENT != 0 || data.is_null() {
+                if muted || flags & BUFFER_SILENT != 0 || data.is_null() {
                     conv.resize(frames as usize * CHANNELS, 0.0);
                 } else {
                     to_stereo(&fmt, data, frames as usize, &mut conv);
