@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "glide-camera"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "glide-client"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "glide-core"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "glide-host"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1499,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "glide-tools"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
