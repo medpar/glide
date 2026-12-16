@@ -108,7 +108,6 @@ impl Session {
         Ok(Session { conn: conn.clone(), rd, sc, shared, stop_pump: Mutex::new(Some(stop_pump)), started: AtomicBool::new(false) })
     }
 
-    /// Records monitor `connector` ("" for the primary one).
     /// The session's own connection to the bus.
     pub fn bus(&self) -> &Connection {
         &self.conn
@@ -118,6 +117,7 @@ impl Session {
         self.sc.as_ref().ok_or_else(|| anyhow!("a session without screens"))
     }
 
+    /// Records monitor `connector` ("" for the primary one).
     pub fn record_monitor(&self, connector: &str) -> Result<Recording> {
         let mut props: HashMap<&str, Value> = HashMap::new();
         props.insert("cursor-mode", Value::from(CURSOR_METADATA));
@@ -265,6 +265,23 @@ impl Drop for Session {
     }
 }
 
+/// A list of strings: Mutter announces the clipboard's types as `(as)`,
+/// though it takes them as `as`.
+fn strings(v: &Value) -> Vec<String> {
+    match v {
+        Value::Structure(s) => s.fields().first().map(strings).unwrap_or_default(),
+        Value::Value(inner) => strings(inner),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| match x {
+                Value::Str(s) => Some(s.as_str().to_owned()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The text of a D-Bus error, without the error's name.
 pub fn dbus_message(e: &zbus::Error) -> String {
     match e {
@@ -342,7 +359,7 @@ fn dispatch(shared: &Shared, m: &zbus::Message) {
         }
         (RD_SESSION, "SelectionOwnerChanged") if ours() => {
             let Ok(opts) = m.body().deserialize::<HashMap<String, OwnedValue>>() else { return };
-            let mime_types = opts.get("mime-types").and_then(|v| v.try_clone().ok()).and_then(|v| Vec::<String>::try_from(v).ok()).unwrap_or_default();
+            let mime_types = opts.get("mime-types").map(|v| strings(v)).unwrap_or_default();
             let ours = opts.get("session-is-owner").and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
             if let Some(news) = shared.clip.lock().unwrap().as_ref() {
                 news(ClipSignal::OwnerChanged { mime_types, ours });
@@ -446,4 +463,19 @@ pub fn scales(conn: &Connection, connector: &str) -> Vec<f64> {
         .and_then(|m| m.1.iter().find(|mode| flag(&mode.6, "is-current")))
         .map(|mode| mode.5.clone())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zbus::zvariant::{StructureBuilder, Value};
+
+    #[test]
+    fn mime_types_as_mutter_sends_them() {
+        let list = vec!["text/plain;charset=utf-8".to_string(), "UTF8_STRING".to_string()];
+        let wrapped = Value::Structure(StructureBuilder::new().add_field(list.clone()).build().unwrap());
+        assert_eq!(strings(&wrapped), list);
+        assert_eq!(strings(&Value::from(list.clone())), list);
+        assert!(strings(&Value::from(3u32)).is_empty());
+    }
 }
