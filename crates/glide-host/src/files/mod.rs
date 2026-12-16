@@ -111,6 +111,16 @@ impl Desk for PlainDesk {
 fn desk() -> Arc<dyn Desk> {
     #[cfg(windows)]
     return Arc::new(crate::win::files::WinDesk::new());
+    // The Mac and Linux hosts use their desktop's clipboard and file manager;
+    // the synthetic host, and tests, use plain folders.
+    #[cfg(target_os = "macos")]
+    if let Some(desk) = crate::mac::desk() {
+        return desk;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(desk) = crate::linux::desk() {
+        return desk;
+    }
     #[cfg(not(windows))]
     return Arc::new(PlainDesk);
 }

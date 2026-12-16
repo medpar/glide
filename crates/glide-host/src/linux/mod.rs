@@ -15,3 +15,15 @@ pub fn main(_args: &[String]) -> anyhow::Result<()> {
 pub fn backend() -> anyhow::Result<Arc<dyn Backend>> {
     Ok(Arc::new(crate::synthetic::SyntheticBackend))
 }
+
+/// The desktop's clipboard and file manager for file transfer, once this host
+/// runs for real; None keeps the plain folders the synthetic host uses.
+pub fn desk() -> Option<Arc<dyn crate::files::Desk>> {
+    None
+}
+
+/// This machine's network adapters for Wake on LAN, once this host runs for
+/// real; None keeps the synthetic host's made-up adapter.
+pub fn wake_adapters() -> Option<Vec<glide_core::WakeAdapter>> {
+    None
+}
