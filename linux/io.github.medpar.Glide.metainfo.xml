@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.medpar.Glide</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>Glide</name>
+  <summary>Connect to your PC from anywhere</summary>
+  <description>
+    <p>
+      Glide shows your PC's screen on this computer, sharp and with low latency, even on
+      networks where Remote Desktop can't get through. Both computers dial out to a relay
+      and switch to a direct connection when the network allows it.
+    </p>
+    <p>
+      Turn on sharing in Preferences to reach this computer from Glide on your other devices.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.medpar.Glide.desktop</launchable>
+  <url type="homepage">https://github.com/medpar/glide</url>
+  <url type="bugtracker">https://github.com/medpar/glide/issues</url>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+</component>
