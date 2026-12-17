@@ -1,0 +1,22 @@
+# Glide's sharing service for Linux: shows this user's GNOME desktop to the
+# Macs they allow. install.sh puts it in ~/.config/systemd/user; Glide's
+# Sharing switch runs `systemctl --user enable --now glide-host.service`.
+#
+# It starts with the user's systemd instance: at sign-in, or at boot when
+# lingering is on (`loginctl enable-linger`), which a server or VM without
+# anybody signed in needs. There the service starts GNOME Shell itself,
+# without screens (see `glide --help`).
+
+[Unit]
+Description=Glide sharing service
+After=dbus.socket pipewire.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/lib/glide/glide --service
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
