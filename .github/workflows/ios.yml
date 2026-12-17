@@ -78,6 +78,8 @@ jobs:
       - name: iPad UI tests
         if: ${{ !cancelled() && env.IPAD != '' }}
         run: |
+          # One simulator at a time: the runner has 3 cores.
+          xcrun simctl shutdown "$IPHONE" 2>/dev/null || true
           TEST_RUNNER_GLIDE_TEST_HOST_ID=$HOST_ID TEST_RUNNER_GLIDE_TEST_RELAY=$RELAY \
           xcodebuild test -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -derivedDataPath build \
             -destination "id=$IPAD" -only-testing:GlideUITests -resultBundlePath results/ipad.xcresult
@@ -86,6 +88,9 @@ jobs:
         run: |
           # A new picture every frame, as when scrolling, for the steady frame rate.
           pkill -f "glide --console --synthetic" || true; sleep 1
+          [ -n "$IPAD" ] && { xcrun simctl shutdown "$IPAD" 2>/dev/null || true; }
+          xcrun simctl boot "$IPHONE" 2>/dev/null || true
+          xcrun simctl bootstatus "$IPHONE" -b > /dev/null
           GLIDE_SYNTHETIC_MOTION=1 target/release/glide --console --synthetic --config "$RUNNER_TEMP/host.json" \
             --relay $RELAY --password test-pw >> "$RUNNER_TEMP/host.log" 2>&1 &
           sleep 3

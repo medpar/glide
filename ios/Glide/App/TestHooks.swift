@@ -34,6 +34,9 @@ enum TestHooks {
     static let figures = args.contains("--figures")
     /// `--ui-testing`: what's sent to the PC, and the clipboards it sends, can be read by UI tests.
     static let uiTesting = args.contains("--ui-testing")
+    /// A lower frame rate for UI tests, which a simulator on a shared machine
+    /// can't keep up with at 120 Hz while it also answers the test runner.
+    static let maxFps = value("--max-fps").flatMap { Int($0) }
 
     private static var launchedOnce = false
     private static var figureTimer: Timer?

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct EditorRequest: Identifiable {
     let id = UUID()
@@ -30,15 +31,7 @@ struct PCEditor: View {
             Form {
                 Section {
                     LabeledContent("PC ID") {
-                        TextField("PC ID", text: $idText, prompt: Text("123 456 789"))
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
-                            .accessibilityIdentifier("pc-id")
-                            .onChange(of: idText) { _, v in
-                                let f = PCEditor.typing(v)
-                                if f != v { idText = f }
-                            }
+                        PCIDField(text: $idText)
                     }
                 } footer: {
                     if let dup = duplicate {
@@ -89,6 +82,18 @@ struct PCEditor: View {
         return stride(from: 0, to: d.count, by: 3).map { String(d[$0..<min($0 + 3, d.count)]) }.joined(separator: " ")
     }
 
+    /// Where the caret goes after an edit: past the `digits`-th digit of `text`.
+    static func caretOffset(after digits: Int, in text: String) -> Int {
+        var seen = 0
+        var offset = 0
+        for c in text {
+            if seen == digits { break }
+            if c.isNumber { seen += 1 }
+            offset += 1
+        }
+        return offset
+    }
+
     private func save() {
         var saved = pc
         saved.hostID = PC.digits(idText)
@@ -104,5 +109,64 @@ struct PCEditor: View {
         store.upsert(saved)
         if !password.isEmpty { store.setPassword(saved.id, password) }
         dismiss()
+    }
+}
+
+/// The PC ID, grouped "123 456 789" as it's typed. The field formats each
+/// keystroke as it comes, so typing fast loses nothing (SwiftUI's own field,
+/// reformatted after the fact, could drop digits).
+private struct PCIDField: UIViewRepresentable {
+    @Binding var text: String
+
+    func makeUIView(context: Context) -> UITextField {
+        let f = UITextField()
+        f.keyboardType = .numberPad
+        f.textAlignment = .right
+        f.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedDigitSystemFont(ofSize: 17, weight: .regular))
+        f.adjustsFontForContentSizeCategory = true
+        f.placeholder = "123 456 789"
+        f.accessibilityIdentifier = "pc-id"
+        f.accessibilityLabel = "PC ID"
+        f.text = text
+        f.delegate = context.coordinator
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return f
+    }
+
+    func updateUIView(_ f: UITextField, context: Context) {
+        context.coordinator.text = $text
+        if f.text != text { f.text = text }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 160, height: uiView.intrinsicContentSize.height)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) { self.text = text }
+
+        func textField(_ f: UITextField, shouldChangeCharactersIn range: NSRange, replacementString s: String) -> Bool {
+            // Digits and spaces only, so characters and UTF-16 offsets agree.
+            var chars = Array(f.text ?? "")
+            var lo = min(range.location, chars.count)
+            let hi = min(range.location + range.length, chars.count)
+            // Backspace over a space takes the digit before it.
+            if s.isEmpty, hi - lo == 1, chars[lo] == " ", lo > 0 { lo -= 1 }
+            let digitsBefore = chars[..<lo].filter(\.isNumber).count + s.filter(\.isNumber).count
+            chars.replaceSubrange(lo..<hi, with: Array(s))
+            let formatted = PCEditor.typing(String(chars))
+            f.text = formatted
+            text.wrappedValue = formatted
+            let offset = PCEditor.caretOffset(after: digitsBefore, in: formatted)
+            if let p = f.position(from: f.beginningOfDocument, offset: offset) {
+                f.selectedTextRange = f.textRange(from: p, to: p)
+            }
+            return false
+        }
     }
 }

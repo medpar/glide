@@ -98,7 +98,7 @@ final class SessionTests: GlideUITestCase {
     private func connect(_ args: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--sample-data", "--ui-testing", "--connect", hostID, "--password", "test-pw",
-                               "-relay", relay, "-allowDirect", "NO"] + args
+                               "-relay", relay, "-allowDirect", "NO", "--max-fps", "30"] + args
         app.launch()
         XCTAssertTrue(app.buttons["session-menu"].waitForExistence(timeout: 40), "no picture from the synthetic host")
         return app
@@ -126,7 +126,7 @@ final class SessionTests: GlideUITestCase {
     private func menu(_ app: XCUIApplication, _ item: String) {
         app.buttons["session-menu"].tap()
         let button = app.buttons[item]
-        XCTAssertTrue(button.waitForExistence(timeout: 3), "no \(item) in the session menu")
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "no \(item) in the session menu")
         XCTAssertFalse(app.keyboards.element.exists, "a keyboard came up with the menu")
         button.tap()
     }
@@ -147,7 +147,7 @@ final class SessionTests: GlideUITestCase {
         expectSent(app, "zoom [1-5]\\.[0-9]")
         shot("session-zoomed")
         app.buttons["session-menu"].tap()
-        XCTAssertTrue(app.buttons["Zoom to Fit"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Zoom to Fit"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.keyboards.element.exists, "a keyboard came up with the menu")
         shot("session-menu")
         app.buttons["Zoom to Fit"].tap()
