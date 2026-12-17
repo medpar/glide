@@ -150,6 +150,9 @@ struct Engine {
     software_only: bool,
     key_requests: Vec<Instant>,
     hw_failures: Vec<Instant>,
+    /// Since when the pacer has held pictures back for want of
+    /// acknowledgements, and whether that was logged.
+    held_since: Option<(Instant, bool)>,
     info_gen: u64,
     stats_at: Instant,
     s_frames: u32,
@@ -198,6 +201,7 @@ impl Engine {
             software_only: false,
             key_requests: Vec::new(),
             hw_failures: Vec::new(),
+            held_since: None,
             stats_at: Instant::now(),
             s_frames: 0,
             s_bytes: 0,
@@ -455,9 +459,17 @@ impl Engine {
                 .min(Duration::from_millis(250));
         }
         if !self.pacer.may_send() {
+            // Pictures sent and never acknowledged mean the viewer can't
+            // show them; say so once.
+            let (since, said) = self.held_since.get_or_insert((now, false));
+            if !*said && since.elapsed() > Duration::from_secs(3) {
+                *said = true;
+                warn!("no acknowledgement from the viewer for 3 s ({} pictures sent)", self.frame_id);
+            }
             // An acknowledgement wakes us.
             return Duration::from_millis(50);
         }
+        self.held_since = None;
         let min_gap = Duration::from_micros(850_000 / fps as u64);
         let since = now.duration_since(self.last_encode);
         if since < min_gap && !self.want_key {

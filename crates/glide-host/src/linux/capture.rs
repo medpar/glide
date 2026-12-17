@@ -74,6 +74,9 @@ struct State {
     /// until a new one comes.
     hidden: bool,
     error: Option<String>,
+    /// Buffers seen, and whether what they say about the pointer was logged.
+    buffers: u32,
+    pointer_logged: bool,
 }
 
 impl Default for Damage {
@@ -146,7 +149,7 @@ fn buffer_params() -> Vec<Pod> {
         })
     };
     let region = std::mem::size_of::<MetaRegion>() as i32;
-    let (c_def, c_min, c_max) = (pw::cursor_meta_size(64, 64), pw::cursor_meta_size(1, 1), pw::cursor_meta_size(384, 384));
+    let (c_def, c_min, c_max) = (pw::cursor_meta_size(64, 64), pw::cursor_meta_size(1, 1), pw::cursor_meta_size(1024, 1024));
     vec![
         Builder::object(pw::OBJECT_PARAM_BUFFERS, pw::PARAM_BUFFERS, |b| {
             let types = (1 << pw::DATA_MEM_FD) | (1 << pw::DATA_MEM_PTR);
@@ -296,6 +299,21 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
         }
         news = true;
         let sb = unsafe { (*b).buffer };
+        st.buffers = st.buffers.saturating_add(1);
+        if !st.pointer_logged {
+            // Once: whether Mutter describes the pointer, for diagnosis.
+            match unsafe { pointer_meta(sb) } {
+                Some(what) => {
+                    st.pointer_logged = true;
+                    tracing::info!("screen: pointer {what}");
+                }
+                None if st.buffers == 120 => {
+                    st.pointer_logged = true;
+                    tracing::info!("screen: no pointer metadata in 120 buffers");
+                }
+                None => {}
+            }
+        }
         if let Some(sprite) = unsafe { read_pointer(sb) } {
             // A picture not taken yet stays news.
             let pending = st.pointer.take().and_then(|old| old.shape);
@@ -365,6 +383,23 @@ unsafe fn damage_of(sb: *const SpaBuffer, (w, h): (u32, u32)) -> Damage {
 
 const BITMAP_RGBA: u32 = 11;
 const BITMAP_BGRA: u32 = 12;
+
+/// What a buffer's pointer metadata holds, once it holds anything.
+unsafe fn pointer_meta(sb: *const SpaBuffer) -> Option<String> {
+    let (ptr, size) = unsafe { pw::find_meta(sb, pw::META_CURSOR, std::mem::size_of::<MetaCursor>()) }?;
+    let c = unsafe { &*(ptr as *const MetaCursor) };
+    if c.id == 0 {
+        return None;
+    }
+    let at = c.bitmap_offset as usize;
+    let bitmap = if at >= std::mem::size_of::<MetaCursor>() && at + std::mem::size_of::<MetaBitmap>() <= size {
+        let bm = unsafe { &*((ptr as *const u8).add(at) as *const MetaBitmap) };
+        format!("a {}x{} picture (format {})", bm.w, bm.h, bm.format)
+    } else {
+        "no picture".to_string()
+    };
+    Some(format!("at {},{} with {bitmap}, metadata of {size} bytes", c.x, c.y))
+}
 
 /// The pointer as this buffer's metadata shows it. Mutter sends the
 /// picture when it changes and only the position otherwise.
