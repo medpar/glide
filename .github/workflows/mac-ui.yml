@@ -105,7 +105,7 @@ jobs:
           }
           (cd server && npm ci --no-audit --no-fund)
           (cd server && npx wrangler dev --port 8787 --ip 127.0.0.1 > "$T/wrangler.log" 2>&1 &)
-          for i in $(seq 1 90); do curl -sf http://127.0.0.1:8787/v1/ping > /dev/null && break; sleep 1; done
+          for i in $(seq 1 90); do curl -sf --max-time 2 http://127.0.0.1:8787/v1/ping > /dev/null && break; sleep 1; done
 
           # Glide Host records the screen and types: grant it what a person
           # would in Privacy & Security (macOS asks on behalf of Glide).
@@ -171,6 +171,9 @@ jobs:
           name=sharing-after-light shot --appearance light --settings --settings-tab sharing
           cp "$T"/*.txt shots/ 2>/dev/null || true
           cp "$HOME"/Library/Logs/Glide/host.*.log shots/ 2>/dev/null || true
+          # The SSH step starts its own relay on the same port.
+          pkill -f "wrangler dev" || true; pkill -f workerd || true
+          for i in $(seq 1 15); do curl -s --max-time 1 http://127.0.0.1:8787/v1/ping > /dev/null || break; sleep 1; done
 
       - name: SSH through the app
         if: ${{ inputs.ssh }}
@@ -180,7 +183,7 @@ jobs:
           cargo build --release -p glide-host -p glide-client --features glide-client/cli
           (cd server && npm ci --no-audit --no-fund)
           (cd server && npx wrangler dev --port 8787 --ip 127.0.0.1 > "$T/wrangler.log" 2>&1 &)
-          for i in $(seq 1 90); do curl -sf http://127.0.0.1:8787/v1/ping > /dev/null && break; sleep 1; done
+          for i in $(seq 1 90); do curl -sf --max-time 2 http://127.0.0.1:8787/v1/ping > /dev/null && break; sleep 1; done
           target/release/glide --console --synthetic --config "$T/host.json" --relay http://127.0.0.1:8787 --password ci-pw > "$T/host.log" 2>&1 &
           for i in $(seq 1 30); do [ -f "$T/host.json" ] && break; sleep 1; done; sleep 2
           ID=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['host_id'])" "$T/host.json")
