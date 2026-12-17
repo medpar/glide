@@ -45,11 +45,12 @@ impl LinuxDesk {
         let (clip, weak) = (self.clip.clone(), Arc::downgrade(&s));
         s.enable_clipboard(move |news| match news {
             ClipSignal::OwnerChanged { ours: true, .. } => {}
+            // The offer stays: Mutter asks only the owner for it, and a new
+            // session hears of the owner it found after its first offer.
             ClipSignal::OwnerChanged { mime_types, ours: false } => {
                 let mut c = clip.lock().unwrap();
                 c.seq = c.seq.wrapping_add(1);
                 c.types = mime_types;
-                c.offer.clear();
             }
             ClipSignal::Transfer { mime, serial } => {
                 let Some(s) = weak.upgrade() else { return };
