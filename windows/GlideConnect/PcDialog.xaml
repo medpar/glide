@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="GlideConnect.PcDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Style="{StaticResource DefaultContentDialogStyle}"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary">
+
+    <StackPanel Width="440" Spacing="12">
+        <StackPanel Spacing="4">
+            <TextBox
+                x:Name="IdBox"
+                Header="PC ID"
+                PlaceholderText="123 456 789"
+                InputScope="Number"
+                TextChanged="IdBox_TextChanged" />
+            <TextBlock
+                x:Name="IdHint"
+                Text="The 9-digit ID shown in Glide on the PC."
+                Style="{StaticResource CaptionTextBlockStyle}"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
+        <SelectorBar x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged">
+            <SelectorBarItem Text="General" IsSelected="True" />
+            <SelectorBarItem Text="Display" />
+            <SelectorBarItem Text="Devices &amp; Audio" />
+        </SelectorBar>
+
+        <Grid MinHeight="180">
+            <StackPanel x:Name="GeneralPanel" Spacing="8">
+                <TextBox x:Name="NameBox" Header="Display name" />
+                <CheckBox x:Name="ReconnectBox" Margin="0,4,0,0" Content="Reconnect if the connection is dropped" />
+                <CheckBox x:Name="SwapBox" Content="Swap mouse buttons" />
+            </StackPanel>
+
+            <StackPanel x:Name="DisplayPanel" Spacing="8" Visibility="Collapsed">
+                <CheckBox x:Name="FullScreenBox" Content="Start session in full screen" />
+                <CheckBox x:Name="FitBox" Content="Update the session resolution on resize" Click="FitBox_Click" />
+                <TextBlock
+                    x:Name="FitHint"
+                    Margin="28,0,0,0"
+                    TextWrapping="Wrap"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+
+            <StackPanel x:Name="DevicesPanel" Spacing="12" Visibility="Collapsed">
+                <ComboBox x:Name="ClipboardBox" Width="240" Header="Clipboard mode" />
+                <ComboBox x:Name="SoundBox" Width="240" Header="Play sound" />
+            </StackPanel>
+        </Grid>
+    </StackPanel>
+</ContentDialog>
