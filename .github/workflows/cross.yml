@@ -99,8 +99,11 @@ jobs:
           foreach ($t in @(@{ name = "mac"; id = $env:ID_MAC }, @{ name = "linux"; id = $env:ID_LINUX })) {
             if (-not $up.ContainsKey($t.name)) { Write-Host "FAIL PC to $($t.name): never online"; $code = 1; continue }
             $log = "logs\to-$($t.name).log"
+            # A Mac has no virtual monitor: its picture is its own screen's size.
+            $fit = @()
+            if ($t.name -ne "mac") { $fit = @("--resolution", "1280x800") }
             target\release\glide-cli.exe --relay $env:RELAY --id $t.id --password $env:PW --seconds 6 --state "cli-$($t.name)" `
-              --min-frames 3 --resolution 1280x800 *> $log
+              --min-frames 3 @fit *> $log
             Get-Content $log | Select-String "codec|decoder|summary|stats|latency|RESULT" | ForEach-Object { "  $($_.Line)" }
             if (Select-String -Path $log -Pattern "RESULT: OK" -Quiet) { Write-Host "ok   PC to $($t.name): picture" } else { Write-Host "FAIL PC to $($t.name): picture"; Get-Content $log -Tail 30; $code = 1 }
             @(
@@ -110,6 +113,7 @@ jobs:
               "  UserKnownHostsFile $("$PWD\known_hosts".Replace("\", "/"))"
               "  StrictHostKeyChecking accept-new"
               "  BatchMode yes"
+              "  LogLevel ERROR"
             ) | Out-File -Encoding ascii "ssh_config_$($t.name)"
             $out = (& $ssh -F "ssh_config_$($t.name)" $t.name 'echo glide-ssh-ok; uname -s' 2>&1 | Out-String)
             if ($out -match "glide-ssh-ok") { Write-Host "ok   PC to $($t.name): ssh ($(($out -split "`n")[1].Trim()))" } else { Write-Host "FAIL PC to $($t.name): ssh"; $out; $code = 1 }
@@ -188,31 +192,31 @@ jobs:
 
       - name: Connect to the PC and Linux
         run: |
-          python3 - <<'PY'
-          import json, os, time, urllib.request
-          relay, want = os.environ["RELAY"], {"pc": os.environ["ID_PC"], "linux": os.environ["ID_LINUX"]}
-          up, deadline = set(), time.time() + 30 * 60
-          while time.time() < deadline and len(up) < len(want):
-              for name, id in want.items():
-                  if name in up:
-                      continue
-                  try:
-                      if json.load(urllib.request.urlopen(f"{relay}/v1/h/{id}/status", timeout=10)).get("online"):
-                          up.add(name); print(f"{name} is online", flush=True)
-                  except Exception:
-                      pass
-              time.sleep(5)
-          with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write(f"HOLD_UNTIL={int(time.time()) + int(os.environ['HOLD_SECONDS'])}\n")
-              f.write(f"UP={' '.join(sorted(up))}\n")
-          PY
+          # curl, not Python's urllib, whose user agent Cloudflare turns away.
+          id_of() {
+            case $1 in
+              pc) echo "$ID_PC" ;;
+              linux) echo "$ID_LINUX" ;;
+            esac
+          }
+          UP=""
+          deadline=$(( $(date +%s) + 30 * 60 ))
+          while [ "$(date +%s)" -lt $deadline ] && [ $(echo $UP | wc -w) -lt 2 ]; do
+            for t in pc linux; do
+              case " $UP " in *" $t "*) continue ;; esac
+              s=$(curl -fs --max-time 10 "$RELAY/v1/h/$(id_of $t)/status" || true)
+              case "$s" in *'"online":true'*) UP="$UP $t"; echo "$t is online" ;; esac
+            done
+            sleep 5
+          done
+          echo "HOLD_UNTIL=$(( $(date +%s) + HOLD_SECONDS ))" >> "$GITHUB_ENV"
           code=0
           for t in pc linux; do
-            id=$([ $t = pc ] && echo "$ID_PC" || echo "$ID_LINUX")
+            id=$(id_of $t)
             case " $UP " in *" $t "*) ;; *) echo "FAIL Mac to $t: never online"; code=1; continue ;; esac
             target/release/glide-cli --relay "$RELAY" --id "$id" --password "$PW" --seconds 6 --state "cli-$t" \
               --min-frames 3 --resolution 1280x800 > "logs/to-$t.log" 2>&1 || true
-            grep -E "codec|decoder|summary|stats|latency|RESULT" "logs/to-$t.log" | sed 's/^/  /'
+            grep -E "codec|decoder|summary|stats|latency|RESULT" "logs/to-$t.log" | sed 's/^/  /' || true
             if grep -q "RESULT: OK" "logs/to-$t.log"; then echo "ok   Mac to $t: picture"; else echo "FAIL Mac to $t: picture"; tail -30 "logs/to-$t.log"; code=1; fi
             out=$(ssh -o ProxyCommand="$PWD/target/release/glide-cli --relay $RELAY --state $PWD/cli-$t --ssh-proxy $id" \
               -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR x 'echo glide-ssh-ok' 2>&1 || true)
@@ -303,31 +307,33 @@ jobs:
 
       - name: Connect to the PC and the Mac
         run: |
-          python3 - <<'PY'
-          import json, os, time, urllib.request
-          relay, want = os.environ["RELAY"], {"pc": os.environ["ID_PC"], "mac": os.environ["ID_MAC"]}
-          up, deadline = set(), time.time() + 30 * 60
-          while time.time() < deadline and len(up) < len(want):
-              for name, id in want.items():
-                  if name in up:
-                      continue
-                  try:
-                      if json.load(urllib.request.urlopen(f"{relay}/v1/h/{id}/status", timeout=10)).get("online"):
-                          up.add(name); print(f"{name} is online", flush=True)
-                  except Exception:
-                      pass
-              time.sleep(5)
-          with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write(f"HOLD_UNTIL={int(time.time()) + int(os.environ['HOLD_SECONDS'])}\n")
-              f.write(f"UP={' '.join(sorted(up))}\n")
-          PY
+          # curl, not Python's urllib, whose user agent Cloudflare turns away.
+          id_of() {
+            case $1 in
+              pc) echo "$ID_PC" ;;
+              mac) echo "$ID_MAC" ;;
+            esac
+          }
+          UP=""
+          deadline=$(( $(date +%s) + 30 * 60 ))
+          while [ "$(date +%s)" -lt $deadline ] && [ $(echo $UP | wc -w) -lt 2 ]; do
+            for t in pc mac; do
+              case " $UP " in *" $t "*) continue ;; esac
+              s=$(curl -fs --max-time 10 "$RELAY/v1/h/$(id_of $t)/status" || true)
+              case "$s" in *'"online":true'*) UP="$UP $t"; echo "$t is online" ;; esac
+            done
+            sleep 5
+          done
+          echo "HOLD_UNTIL=$(( $(date +%s) + HOLD_SECONDS ))" >> "$GITHUB_ENV"
           code=0
           for t in pc mac; do
-            id=$([ $t = pc ] && echo "$ID_PC" || echo "$ID_MAC")
+            id=$(id_of $t)
             case " $UP " in *" $t "*) ;; *) echo "FAIL Linux to $t: never online"; code=1; continue ;; esac
+            # A Mac has no virtual monitor: its picture is its own screen's size.
+            fit=$([ $t = mac ] || echo "--resolution 1280x800")
             target/release/glide-cli --relay "$RELAY" --id "$id" --password "$PW" --seconds 6 --state "cli-$t" \
-              --min-frames 3 --resolution 1280x800 > "logs/to-$t.log" 2>&1 || true
-            grep -E "codec|decoder|summary|stats|latency|RESULT" "logs/to-$t.log" | sed 's/^/  /'
+              --min-frames 3 $fit > "logs/to-$t.log" 2>&1 || true
+            grep -E "codec|decoder|summary|stats|latency|RESULT" "logs/to-$t.log" | sed 's/^/  /' || true
             if grep -q "RESULT: OK" "logs/to-$t.log"; then echo "ok   Linux to $t: picture"; else echo "FAIL Linux to $t: picture"; tail -30 "logs/to-$t.log"; code=1; fi
             out=$(ssh -o ProxyCommand="$PWD/target/release/glide-cli --relay $RELAY --state $PWD/cli-$t --ssh-proxy $id" \
               -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR x 'echo glide-ssh-ok' 2>&1 || true)
