@@ -78,8 +78,12 @@ jobs:
       - name: iPad UI tests
         if: ${{ !cancelled() && env.IPAD != '' }}
         run: |
-          # One simulator at a time: the runner has 3 cores.
+          # One simulator at a time: the runner has 3 cores. A freshly booted
+          # simulator is busy setting itself up for a while: wait it out.
           xcrun simctl shutdown "$IPHONE" 2>/dev/null || true
+          xcrun simctl boot "$IPAD" 2>/dev/null || true
+          xcrun simctl bootstatus "$IPAD" -b > /dev/null
+          sleep 30
           TEST_RUNNER_GLIDE_TEST_HOST_ID=$HOST_ID TEST_RUNNER_GLIDE_TEST_RELAY=$RELAY \
           xcodebuild test -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -derivedDataPath build \
             -destination "id=$IPAD" -only-testing:GlideUITests -resultBundlePath results/ipad.xcresult
