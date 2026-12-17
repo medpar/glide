@@ -12,7 +12,7 @@ use crate::app;
 use crate::session::{Session, video};
 use crate::store::{self, Pc};
 use adw::prelude::*;
-use gtk::{gdk, glib, graphene};
+use gtk::{gdk, glib, graphene, gsk};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -68,27 +68,73 @@ impl Config {
     }
 }
 
-/// Renders a widget (a whole window, with its dialogs) to a PNG.
-pub fn shot(widget: &impl IsA<gtk::Widget>, name: &str) {
-    let Some(dir) = app::get().test.as_ref().and_then(|t| t.shots.clone()) else { return };
-    let _ = std::fs::create_dir_all(&dir);
+/// Renders a widget (a whole window, with its dialogs) to a PNG. GTK drops a
+/// widget's render node whenever it's queued for drawing (every video
+/// frame), so the node is taken right after a paint and rendered afterwards.
+pub async fn shot(widget: &impl IsA<gtk::Widget>, name: &str) {
+    let widget: gtk::Widget = widget.as_ref().clone();
+    let (tx, rx) = async_channel::bounded::<Option<gsk::RenderNode>>(1);
+    let pending: Rc<RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>> = Rc::default();
+    if let Some(clock) = widget.frame_clock() {
+        let (w, tx, slot) = (widget.clone(), tx.clone(), pending.clone());
+        let id = clock.connect_after_paint(move |_| {
+            if let Some((clock, id)) = slot.take() {
+                clock.disconnect(id);
+                let _ = tx.try_send(node_of(&w));
+            }
+        });
+        pending.replace(Some((clock, id)));
+        widget.queue_draw();
+    }
+    // No paint within 2 s (nothing on screen): take what there is.
+    let fired = Rc::new(Cell::new(false));
+    let f = fired.clone();
+    let source = glib::timeout_add_local_once(Duration::from_secs(2), move || {
+        f.set(true);
+        let _ = tx.try_send(None);
+    });
+    let node = match rx.recv().await {
+        Ok(Some(node)) => {
+            if !fired.get() {
+                source.remove();
+            }
+            Some(node)
+        }
+        _ => {
+            if let Some((clock, id)) = pending.take() {
+                clock.disconnect(id);
+            }
+            node_of(&widget)
+        }
+    };
+    let Some(node) = node else {
+        println!("TEST shot {name}: empty");
+        return;
+    };
+    render(&widget, &node, name);
+}
+
+/// The widget as it was last drawn.
+fn node_of(widget: &gtk::Widget) -> Option<gsk::RenderNode> {
     let (w, h) = (widget.width(), widget.height());
     if w <= 0 || h <= 0 {
-        println!("TEST shot {name}: nothing to draw");
-        return;
+        return None;
     }
     let paintable = gtk::WidgetPaintable::new(Some(widget));
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, w as f64, h as f64);
-    let Some(node) = snapshot.to_node() else {
-        println!("TEST shot {name}: empty");
-        return;
-    };
+    snapshot.to_node()
+}
+
+fn render(widget: &gtk::Widget, node: &gsk::RenderNode, name: &str) {
+    let Some(dir) = app::get().test.as_ref().and_then(|t| t.shots.clone()) else { return };
+    let _ = std::fs::create_dir_all(&dir);
     let Some(renderer) = widget.native().and_then(|n| n.renderer()) else { return };
+    let (w, h) = (widget.width(), widget.height());
     let scale = crate::session::view::surface_scale(widget);
     let snapshot = gtk::Snapshot::new();
     snapshot.scale(scale as f32, scale as f32);
-    snapshot.append_node(&node);
+    snapshot.append_node(node);
     let Some(node) = snapshot.to_node() else { return };
     let rect = graphene::Rect::new(0.0, 0.0, (w as f64 * scale) as f32, (h as f64 * scale) as f32);
     let texture = renderer.render_texture(&node, Some(&rect));
@@ -124,23 +170,23 @@ pub fn start(cfg: Config) {
         let Some(home) = app.home.borrow().clone() else { return };
         // Let the relay answer which PCs are online.
         sleep(2500).await;
-        shot(&home.window, "01-devices");
+        shot(&home.window, "01-devices").await;
 
         if let Some(d) = crate::editor::add() {
             sleep(900).await;
-            shot(&home.window, "02-add-pc");
+            shot(&home.window, "02-add-pc").await;
             d.close();
         }
         sleep(400).await;
         if let Some(d) = crate::prefs::show(Some("sharing")) {
             sleep(4500).await;
-            shot(&home.window, "03-preferences-sharing");
+            shot(&home.window, "03-preferences-sharing").await;
             d.set_visible_page_name("general");
             sleep(600).await;
-            shot(&home.window, "04-preferences-general");
+            shot(&home.window, "04-preferences-general").await;
             d.set_visible_page_name("advanced");
             sleep(600).await;
-            shot(&home.window, "05-preferences-advanced");
+            shot(&home.window, "05-preferences-advanced").await;
             d.close();
         }
         sleep(400).await;
@@ -285,13 +331,13 @@ impl SessionTest {
             let local = s.clipboard_sync().local_text().await.unwrap_or_default();
             let active = s.window.is_active();
             let seat = gdk::Display::default().and_then(|d| d.default_seat()).is_some();
-            shot(&s.window, "06-session");
+            shot(&s.window, "06-session").await;
             // Connection Information, then back to the picture.
             s.show_info();
             drop(s);
             sleep(1500).await;
             let Some(s) = weak.upgrade() else { return };
-            shot(&s.window, "07-connection-info");
+            shot(&s.window, "07-connection-info").await;
             if let Some(d) = s.window.visible_dialog() {
                 d.close();
             }
@@ -304,7 +350,7 @@ impl SessionTest {
             drop(s);
             sleep(3500).await;
             let Some(s) = weak.upgrade() else { return };
-            shot(&s.window, "08-session-fullscreen");
+            shot(&s.window, "08-session-fullscreen").await;
 
             let stat = |v: &[f64]| {
                 let mut v = v.to_vec();
