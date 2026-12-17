@@ -98,7 +98,7 @@ final class SessionTests: GlideUITestCase {
     private func connect(_ args: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--sample-data", "--ui-testing", "--connect", hostID, "--password", "test-pw",
-                               "-relay", relay, "-allowDirect", "NO", "--max-fps", "30"] + args
+                               "-relay", relay, "-allowDirect", "NO", "--max-fps", "30", "--fit-scale", "0.5"] + args
         app.launch()
         XCTAssertTrue(app.buttons["session-menu"].waitForExistence(timeout: 40), "no picture from the synthetic host")
         return app

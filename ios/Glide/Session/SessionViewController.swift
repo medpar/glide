@@ -323,7 +323,7 @@ final class SessionViewController: UIViewController, RemoteSessionDelegate {
     // MARK: Fitting the PC to this screen
 
     private func fitSpec() -> FitSpec? {
-        FitSpec.make(points: view.safeAreaLayoutGuide.layoutFrame.size, nativeScale: sessionView.nativeScale,
+        FitSpec.make(points: view.safeAreaLayoutGuide.layoutFrame.size, nativeScale: TestHooks.fitScale ?? sessionView.nativeScale,
                      phone: traitCollection.userInterfaceIdiom == .phone, size: Prefs.desktopSize, maxFps: maxFps)
     }
 
