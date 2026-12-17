@@ -99,6 +99,8 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
     private var reconnectTimer: Timer?
     private var activity: NSObjectProtocol?
     private var autoUnlockUntil = Date.distantPast
+    /// This window asked for the Windows sign-in once already.
+    private var askedSignIn = false
     /// Desktop states in the order the PC reported them (test report).
     private var desktopHistory: [String] = []
     /// Per-second latency while frames flow (test report).
@@ -635,9 +637,16 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
                 PCStore.shared.update(pcID) { $0.display = d.id }
             }
         }
-        if info.isLocked, platform.hasWindowsFeatures, Date() < autoUnlockUntil, let secret = PCStore.shared.unlockSecret(pcID) {
+        // Sign in to Windows on connecting: with the saved PIN or password,
+        // or by asking for it once.
+        if info.needsSignIn, platform.hasWindowsFeatures, Date() < autoUnlockUntil {
             autoUnlockUntil = .distantPast
-            session?.command(["unlock": secret])
+            if let secret = PCStore.shared.unlockSecret(pcID) {
+                session?.command(["unlock": secret])
+            } else if !askedSignIn {
+                askedSignIn = true
+                askSignIn(signedOut: info.desktop == "SignedOut")
+            }
         }
     }
 
@@ -912,9 +921,13 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
             session?.command(["unlock": secret])
             return
         }
-        guard let win = window else { return }
+        askSignIn(signedOut: false)
+    }
+
+    private func askSignIn(signedOut: Bool) {
+        guard let win = window, win.attachedSheet == nil else { return }
         let a = NSAlert()
-        a.messageText = "Unlock \(pc.displayName)"
+        a.messageText = signedOut ? "Sign in to \(pc.displayName)" : "Unlock \(pc.displayName)"
         a.informativeText = "Enter the PIN or password you use to sign in to Windows."
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         let remember = NSButton(checkboxWithTitle: "Remember on this Mac", target: nil, action: nil)
@@ -925,7 +938,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         stack.spacing = 8
         stack.frame = NSRect(x: 0, y: 0, width: 260, height: 54)
         a.accessoryView = stack
-        a.addButton(withTitle: "Unlock")
+        a.addButton(withTitle: signedOut ? "Sign In" : "Unlock")
         a.addButton(withTitle: "Cancel")
         a.window.initialFirstResponder = field
         a.beginSheetModal(for: win) { [weak self] resp in

@@ -46,6 +46,7 @@ pub fn error_title(code: &str) -> &'static str {
         "incompatible" => "Glide versions don't match",
         "relay_unreachable" => "No internet connection",
         "closed" => "The session ended",
+        "ended_at_pc" => "Someone at the PC ended the session",
         "invalid" => "Something's wrong with this PC's settings",
         _ => "The connection was lost",
     }
@@ -64,6 +65,7 @@ pub fn error_detail(code: &str, message: Option<&str>) -> String {
         "incompatible" => "Update Glide on the PC and on this computer.".into(),
         "relay_unreachable" => "Check this computer's internet connection and try again.".into(),
         "closed" => message.filter(|m| !m.is_empty()).unwrap_or("The PC ended the session.").to_string(),
+        "ended_at_pc" => "Ctrl was pressed three times on the PC's own keyboard.".into(),
         "invalid" => message.unwrap_or("").to_string(),
         _ => "Check the network on both computers and try again.".into(),
     }
@@ -177,6 +179,8 @@ pub struct Session {
     timer: RefCell<Option<glib::SourceId>>,
     waking_until: Cell<i64>,
     auto_unlock_until: Cell<i64>,
+    /// This window asked for the Windows sign-in once already.
+    asked_sign_in: Cell<bool>,
     closing: Cell<bool>,
     started: Cell<bool>,
 
@@ -463,6 +467,7 @@ impl Session {
             timer: RefCell::new(None),
             waking_until: Cell::new(0),
             auto_unlock_until: Cell::new(0),
+            asked_sign_in: Cell::new(false),
             closing: Cell::new(false),
             started: Cell::new(false),
             fit_timer: RefCell::new(None),
@@ -929,11 +934,16 @@ impl Session {
                 app::get().store.borrow_mut().update(&self.pc_id, |p| p.display = Some(id));
             }
         }
-        let locked = matches!(info.desktop, DesktopState::Locked | DesktopState::Secure | DesktopState::SignedOut);
-        if locked && glib::monotonic_time() < self.auto_unlock_until.get() {
+        // Sign in to Windows on connecting: with the saved PIN or password, or
+        // by asking for it once. The sign-in screen after a restart from 1.4.0.
+        let signed_out = info.desktop == DesktopState::SignedOut;
+        let sign_in = info.desktop == DesktopState::Locked || (signed_out && version_at_least(&info.version, "1.4.0"));
+        if sign_in && self.platform.get() == Platform::Windows && glib::monotonic_time() < self.auto_unlock_until.get() {
+            self.auto_unlock_until.set(0);
             if let Some(secret) = store::unlock_secret(&self.pc_id) {
-                self.auto_unlock_until.set(0);
                 self.send(client::Cmd::Msg(Msg::Unlock { secret }));
+            } else if !self.asked_sign_in.replace(true) {
+                self.ask_sign_in(signed_out);
             }
         }
         // The Display menu.
@@ -1333,17 +1343,23 @@ impl Session {
             self.send(client::Cmd::Msg(Msg::Unlock { secret }));
             return;
         }
+        self.ask_sign_in(false);
+    }
+
+    fn ask_sign_in(self: &Rc<Self>, signed_out: bool) {
+        let name = self.pc.borrow().display_name();
         let dialog = adw::AlertDialog::new(
-            Some(&format!("Unlock {}", self.pc.borrow().display_name())),
+            Some(&if signed_out { format!("Sign in to {name}") } else { format!("Unlock {name}") }),
             Some("Enter the PIN or password you use to sign in to Windows."),
         );
         let entry = gtk::PasswordEntry::builder().show_peek_icon(true).activates_default(true).build();
         let remember = gtk::CheckButton::with_label("Remember on this computer");
+        remember.set_active(true);
         let b = gtk::Box::new(gtk::Orientation::Vertical, 12);
         b.append(&entry);
         b.append(&remember);
         dialog.set_extra_child(Some(&b));
-        dialog.add_responses(&[("cancel", "Cancel"), ("unlock", "Unlock")]);
+        dialog.add_responses(&[("cancel", "Cancel"), ("unlock", if signed_out { "Sign In" } else { "Unlock" })]);
         dialog.set_response_appearance("unlock", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("unlock"));
         dialog.set_close_response("cancel");

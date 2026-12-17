@@ -212,6 +212,10 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
     let mut refines = 0u32;
     let start = Instant::now();
     let motion = std::env::var_os("GLIDE_SYNTHETIC_MOTION").is_some();
+    // GLIDE_SYNTHETIC_END_AFTER=S: S seconds into a session, as if someone at
+    // the computer pressed Ctrl three times.
+    let end_after = std::env::var("GLIDE_SYNTHETIC_END_AFTER").ok().and_then(|v| v.parse::<f64>().ok()).map(Duration::from_secs_f64);
+    let mut started_at: Option<Instant> = None;
     let mut extras: Vec<SynthExtra> = Vec::new();
     loop {
         let wait = if params.is_some() { next_frame.saturating_duration_since(Instant::now()) } else { Duration::from_secs(1) };
@@ -229,6 +233,7 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
                     info.active_display = id;
                     tone = (p.sound == SoundMode::OnThisMac).then(|| ToneStream::start(ev.clone()));
                     params = Some(p);
+                    started_at = Some(Instant::now());
                     enc = None;
                     want_key = true;
                     let _ = ev.send(AgentEvent::HostInfo(info.clone()));
@@ -314,6 +319,12 @@ fn run(cmd_rx: Receiver<AgentCmd>, ev: UnboundedSender<AgentEvent>, mut info: Ho
                     return;
                 }
                 _ => {}
+            }
+        }
+        if let (Some(d), Some(t)) = (end_after, started_at) {
+            if t.elapsed() >= d {
+                started_at = None;
+                let _ = ev.send(AgentEvent::EndedAtPc);
             }
         }
         let Some(p) = &params else { continue };

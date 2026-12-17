@@ -54,9 +54,12 @@ incoming connections: no open ports, no VPN, no RDP.
   size. Text, rich text and pictures go both ways, screenshots included; the PC's sound in Opus.
 - **Mac folders on the PC.** Folders you choose appear on the PC as a drive, so Word and Excel
   open and save your Mac's files in place.
-- **Locked, asleep or lid closed.** The lock screen and UAC prompts work, Glide can type your
-  saved Windows PIN, the PC stays reachable with its lid closed, and **Wake** sends a Wake on
-  LAN packet when the Mac is on the PC's network.
+- **Locked, asleep or lid closed.** The lock screen and UAC prompts work, Glide signs in to
+  Windows with your saved PIN or password (on the lock screen and after a restart), the PC
+  stays reachable with its lid closed, and **Wake** sends a Wake on LAN packet when the Mac is
+  on the PC's network.
+- **Take the PC back.** Pressing Ctrl three times on the PC's own keyboard ends the session,
+  even with its screen off; keys typed from the other end never count.
 - **SSH built in.** `ssh my-pc` opens PowerShell on the PC through the same connection, with
   `scp`, `sftp` and port forwarding to the PC's localhost. Command-line tools that work over
   SSH work too.
@@ -97,7 +100,8 @@ Mac's, and a key press the other way.
 2. On the computer you're at, open Glide (Glide Connect on Windows), add the ID and connect.
    The password is asked once.
 3. Optionally, save your Windows PIN or password under **Windows sign-in** in a PC's settings,
-   so Glide can unlock the PC for you.
+   so Glide signs in for you. Without one, Glide asks for it the first time it finds the PC
+   locked.
 4. For SSH, run `ssh <name>` in Terminal, where `<name>` is the PC's name in Glide (**Copy SSH
    Command** in the PC's menu gives it). Someone must be signed in to Windows; a locked PC is
    fine.

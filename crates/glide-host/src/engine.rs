@@ -67,6 +67,9 @@ pub enum AgentEvent {
     CameraKeyframe,
     /// A frame of extra display `display` (1, 2…).
     DisplayVideo { display: u8, header: [u8; VideoHeader::LEN], data: Vec<u8> },
+    /// Someone at the computer pressed Ctrl three times on its own keyboard:
+    /// the session ends (1.4.0).
+    EndedAtPc,
 }
 
 impl AgentEvent {

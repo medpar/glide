@@ -3,7 +3,7 @@
 
 use crate::config::ConfigStore;
 use crate::engine::{AgentCmd, AgentEvent, Backend, EngineLink};
-use glide_core::auth::{HostAccepted, host_accept};
+use glide_core::auth::{Admission, HostAccepted, host_accept};
 use glide_core::relay::{Notice, Relay, unix_now};
 use glide_core::session::{Incoming, PathKind};
 use glide_core::ws::{self, WsIn};
@@ -38,13 +38,55 @@ pub struct Host {
     active: Mutex<Option<(u64, oneshot::Sender<String>)>>,
     next_session: std::sync::atomic::AtomicU64,
     reconnect: tokio::sync::Notify,
+    /// Until when viewers are turned away as busy, after someone at the
+    /// computer ended a session there: older viewers would reconnect at once.
+    held_until: Mutex<Option<std::time::Instant>>,
+}
+
+/// How long the computer stays to itself after someone there ends a session:
+/// long enough for an older viewer's first attempt to reconnect.
+const HOLD_AFTER_ENDED_AT_PC: Duration = Duration::from_secs(10);
+
+/// The PC's own admission, turning everyone away while `held`.
+struct Admit<'a> {
+    store: &'a ConfigStore,
+    held: bool,
+}
+
+impl Admission for Admit<'_> {
+    fn known(&self, client_key: &[u8; 32]) -> Option<String> {
+        self.store.known(client_key)
+    }
+    fn pairing_password(&self) -> Option<String> {
+        self.store.pairing_password()
+    }
+    fn may_attempt(&self) -> bool {
+        self.store.may_attempt()
+    }
+    fn record_failure(&self) {
+        self.store.record_failure()
+    }
+    fn remember(&self, client_key: [u8; 32], name: &str) {
+        self.store.remember(client_key, name)
+    }
+    fn held(&self) -> bool {
+        self.held
+    }
 }
 
 impl Host {
     pub fn new(store: Arc<ConfigStore>, backend: Arc<dyn Backend>) -> Arc<Host> {
         let id = store.snapshot().host_id;
         let (status, _) = watch::channel(HostStatus { id, ..Default::default() });
-        Arc::new(Host { store, backend, status, active: Mutex::new(None), next_session: 1.into(), reconnect: tokio::sync::Notify::new() })
+        Arc::new(Host {
+            store,
+            backend,
+            status,
+            active: Mutex::new(None),
+            next_session: 1.into(),
+            reconnect: tokio::sync::Notify::new(),
+            held_until: Mutex::new(None),
+        })
     }
 
     pub fn store(&self) -> &Arc<ConfigStore> {
@@ -139,7 +181,9 @@ impl Host {
         let relay = Relay::new(&cfg.relay);
         let identity = self.store.identity();
         let backend = self.backend.clone();
-        let mut acc = match host_accept(&relay, &cfg.host_id, &sid, &identity, &*self.store, || backend.host_info()).await {
+        let held = self.held_until.lock().unwrap().is_some_and(|t| std::time::Instant::now() < t);
+        let admit = Admit { store: &self.store, held };
+        let mut acc = match host_accept(&relay, &cfg.host_id, &sid, &identity, &admit, || backend.host_info()).await {
             Ok(acc) => acc,
             Err(e) => {
                 warn!("session from {name} not admitted: {e:#}");
@@ -402,6 +446,11 @@ impl Host {
                                 if let Some(l) = &link { l.cmd.send(AgentCmd::DisplayKeyframe(display)); }
                             }
                         }
+                    }
+                    Some(AgentEvent::EndedAtPc) => {
+                        info!("Ctrl pressed three times at the PC: ending the session");
+                        *self.held_until.lock().unwrap() = Some(std::time::Instant::now() + HOLD_AFTER_ENDED_AT_PC);
+                        break glide_core::auth::ENDED_AT_PC.to_string();
                     }
                     Some(AgentEvent::Exited(why)) => {
                         warn!("engine exited: {why}");

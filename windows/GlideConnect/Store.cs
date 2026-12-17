@@ -94,6 +94,44 @@ public sealed class Store
     {
         Pcs.RemoveAll(p => p.Id == id);
         SavePcs();
+        SetUnlockSecret(id, null);
+    }
+
+    static string UnlockFile(string id) => Path.Combine(Folder, $"unlock-{id}");
+
+    public static bool HasUnlockSecret(string id) => File.Exists(UnlockFile(id));
+
+    /// <summary>The PIN or password that signs in to Windows on a PC, encrypted for the Windows user.</summary>
+    public static string? UnlockSecret(string id)
+    {
+        try
+        {
+            return File.Exists(UnlockFile(id)) ? Native.Take(Native.gn_unprotect(File.ReadAllText(UnlockFile(id)).Trim())) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public static void SetUnlockSecret(string id, string? secret)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(secret))
+            {
+                File.Delete(UnlockFile(id));
+            }
+            else if (Native.Take(Native.gn_protect(secret)) is { } stored)
+            {
+                Directory.CreateDirectory(Folder);
+                File.WriteAllText(UnlockFile(id), stored);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Native.Log($"Windows sign-in not saved: {e.Message}");
+        }
     }
 
     public void Update(string id, Action<Pc> change)

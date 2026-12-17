@@ -151,6 +151,7 @@ fn error_code(e: &anyhow::Error) -> &'static str {
         Some(ConnectError::Incompatible) => "incompatible",
         Some(ConnectError::Cancelled) => "cancelled",
         Some(ConnectError::RelayUnreachable) => "relay_unreachable",
+        Some(ConnectError::EndedAtPc) => "ended_at_pc",
         None => "lost",
     }
 }
@@ -358,6 +359,7 @@ async fn stream(
                     }
                     ev(Event::Path(p));
                 }
+                Some(Incoming::Closed(r)) if r == glide_core::auth::ENDED_AT_PC => anyhow::bail!(ConnectError::EndedAtPc),
                 Some(Incoming::Closed(r)) => anyhow::bail!(if r.is_empty() { "The connection was closed.".to_string() } else { r }),
                 None => anyhow::bail!("The connection was closed."),
             },
