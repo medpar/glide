@@ -2,9 +2,9 @@ name: mac-ui
 
 # The Mac app's windows on a real screen, light and dark, with sample PCs:
 # the main window, Edit PC on each tab, and Settings. Screenshots land in the
-# artifact. Then Settings › Sharing with Glide Host registered in launchd,
-# sessions to it posing as a Mac, Linux and Windows, and `ssh` through the
-# app to a synthetic PC on a local relay.
+# artifact. Then Settings › Sharing with Glide Host registered in launchd, a
+# session to it, sessions to a synthetic host posing as Linux and Windows, and
+# `ssh` through the app to a synthetic PC on a local relay.
 
 on:
   workflow_dispatch:
@@ -107,8 +107,24 @@ jobs:
           (cd server && npx wrangler dev --port 8787 --ip 127.0.0.1 > "$T/wrangler.log" 2>&1 &)
           for i in $(seq 1 90); do curl -sf http://127.0.0.1:8787/v1/ping > /dev/null && break; sleep 1; done
 
-          # The synthetic host (Glide Host on this branch) says it's a Mac.
-          launchctl setenv GLIDE_SYNTHETIC_OS "macOS 15.2"
+          # Glide Host records the screen and types: grant it what a person
+          # would in Privacy & Security (macOS asks on behalf of Glide).
+          NOW=$(date +%s)
+          row() { echo "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('$1', '$2', $3, 2, 4, 1, 0, $NOW);"; }
+          SYS="/Library/Application Support/com.apple.TCC/TCC.db"
+          USR="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          for c in "io.github.medpar.glide 0" "io.github.medpar.glide.host 0" "$HOST 1"; do
+            client=${c% *}; kind=${c##* }
+            for s in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
+              sudo sqlite3 "$SYS" "$(row $s "$client" $kind)" || echo "can't write the system TCC database ($s)"
+            done
+            sqlite3 "$USR" "$(row kTCCServicePostEvent "$client" $kind)" || echo "can't write the user TCC database"
+            # macOS 15 asks again every month whether an app may keep recording.
+            defaults write "$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist" "$client" -date "3024-01-01 00:00:00 +0000"
+          done
+          killall cfprefsd || true
+          sudo killall tccd || true
+
           "$GLIDE" --sharing on
           for i in $(seq 1 30); do [ -S "$SOCK" ] && break; sleep 1; done
           launchctl print "$AGENT" | grep -E "state|program|pid" | head -5
@@ -131,17 +147,22 @@ jobs:
           name=sharing-connected-dark shot --appearance dark --settings --settings-tab sharing
           wait
           grep TEST "$T/session-mac.txt"
-          grep TEST "$T/session-mac.txt" | grep -q "host_os=macOS_15.2 platform=mac"
+          grep TEST "$T/session-mac.txt" | grep -q "platform=mac"
           grep TEST "$T/session-mac.txt" | grep -qv "decoded=0 "
           name=sharing-paired-light shot --appearance light --settings --settings-tab sharing
 
-          # The same host posing as Linux, then as Windows.
+          # A Linux computer and a Windows PC: a synthetic host posing as each.
           for os in "Ubuntu 24.04.1 LTS:linux" "Windows 11 Pro 24H2:windows"; do
-            launchctl setenv GLIDE_SYNTHETIC_OS "${os%%:*}"
-            launchctl kickstart -k "$AGENT"
-            for i in $(seq 1 30); do "$HOST" --status 2>/dev/null | grep -q '"online": *true' && break; sleep 1; done
-            session ${os##*:} 20; wait
-            grep TEST "$T/session-${os##*:}.txt" | grep "platform=${os##*:}"
+            p=${os##*:}
+            GLIDE_SYNTHETIC_OS="${os%%:*}" "$HOST" --console --synthetic --config "$T/$p.json" \
+              --relay http://127.0.0.1:8787 --password test-pw > "$T/host-$p.log" 2>&1 &
+            hp=$!
+            for i in $(seq 1 30); do grep -q host_id "$T/$p.json" 2>/dev/null && break; sleep 1; done; sleep 2
+            ID=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['host_id'])" "$T/$p.json")
+            session $p 20; wait $!
+            kill $hp || true
+            grep TEST "$T/session-$p.txt" | grep "platform=$p"
+            grep TEST "$T/session-$p.txt" | grep -qv "decoded=0 "
           done
 
           "$GLIDE" --sharing off
