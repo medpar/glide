@@ -18,6 +18,8 @@ mod devices;
 mod files;
 mod wake;
 mod engine;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod gesture;
 mod h264;
 mod server;
 #[cfg(unix)]

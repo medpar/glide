@@ -37,7 +37,15 @@ pub enum ConnectError {
     Cancelled,
     #[error("Can't reach the Glide relay. Check your internet connection.")]
     RelayUnreachable,
+    #[error("{}", ENDED_AT_PC)]
+    EndedAtPc,
 }
+
+/// Why a host ends a session when someone at the computer pressed Ctrl three
+/// times. Viewers from `ENDED_AT_PC_SINCE` don't reconnect; older ones show it
+/// as a lost connection, and the host turns them away as busy for a moment.
+pub const ENDED_AT_PC: &str = "Someone at the PC ended the session.";
+pub const ENDED_AT_PC_SINCE: &str = "1.4.0";
 
 async fn wait_ready(rx: &mut WsReceiver, timeout: Duration) -> Result<()> {
     let r = tokio::time::timeout(timeout, async {
@@ -203,6 +211,7 @@ async fn next_msg(rx: &mut mpsc::UnboundedReceiver<Incoming>, timeout: Duration)
         loop {
             match rx.recv().await {
                 Some(Incoming::Msg(m)) => return Ok(m),
+                Some(Incoming::Closed(r)) if r == ENDED_AT_PC => return Err(ConnectError::EndedAtPc.into()),
                 Some(Incoming::Closed(r)) => return Err(anyhow!(r)),
                 None => return Err(anyhow!("session ended")),
                 _ => {}
@@ -223,6 +232,11 @@ pub trait Admission: Send + Sync {
     fn may_attempt(&self) -> bool;
     fn record_failure(&self);
     fn remember(&self, client_key: [u8; 32], name: &str);
+    /// Someone at the computer ended a session there moments ago: turn
+    /// viewers away for now.
+    fn held(&self) -> bool {
+        false
+    }
 }
 
 pub struct ClientInfo {
@@ -267,6 +281,17 @@ pub async fn host_accept(
             _ => {}
         }
     };
+
+    if admission.held() {
+        if crate::version_at_least(&version, ENDED_AT_PC_SINCE) {
+            session.close(ENDED_AT_PC);
+        } else {
+            // Older viewers retry a lost connection, but not a busy PC.
+            session.send(&Msg::Denied { reason: DenyReason::Busy });
+            session.close("busy");
+        }
+        bail!("turned away for now: someone at the PC ended a session");
+    }
 
     if let Some(known_name) = admission.known(&key) {
         info!("known device connected: {known_name}");

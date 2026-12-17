@@ -276,7 +276,9 @@ fn spawn_input(rect: windows::Win32::Foundation::RECT) -> Sender<InputCmd> {
                     InputCmd::Unlock(secret) => {
                         desktop::attach_input_desktop();
                         info!("unlock: desktop {:?} ({:?})", desktop::state(), desktop::input_desktop_name());
-                        if desktop::state() == DesktopState::Locked {
+                        // Locked, or the sign-in screen after a restart: the same steps.
+                        let signing_in = || matches!(desktop::state(), DesktopState::Locked | DesktopState::SignedOut);
+                        if signing_in() {
                             // The service has just sent Ctrl+Alt+Del. Ctrl also lifts the
                             // lock curtain where Ctrl+Alt+Del isn't required.
                             std::thread::sleep(Duration::from_millis(1200));
@@ -289,7 +291,7 @@ fn spawn_input(rect: windows::Win32::Foundation::RECT) -> Sender<InputCmd> {
                             // A Windows Hello PIN signs in by itself: press Enter only if
                             // still locked, so it never lands in an app on the desktop.
                             std::thread::sleep(Duration::from_millis(900));
-                            if desktop::state() == DesktopState::Locked {
+                            if signing_in() {
                                 desktop::attach_input_desktop();
                                 inj.tap(0x1C);
                             }
@@ -434,6 +436,9 @@ fn run_inner(cmds: Receiver<AgentCmd>, emit: Emit) -> Result<()> {
             clip_emit(AgentEvent::Clipboard(items));
         }
     });
+    // Ctrl pressed three times on the PC's own keyboard ends the session.
+    let ended = emit.clone();
+    let _local_keys = super::localkeys::spawn(move || ended(AgentEvent::EndedAtPc));
     let mut input: Option<Sender<InputCmd>> = None;
     // An unlock that arrives before the first frame waits for the input thread.
     let mut pending_unlock: Option<String> = None;

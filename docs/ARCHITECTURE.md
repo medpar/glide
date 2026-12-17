@@ -322,6 +322,20 @@ Keys travel as PC scancodes everywhere (`glide_core::keys` maps each system's ke
 `HostInfo.os` tells a viewer what it is driving (`glide_core::Platform`): a Mac gets ⌘
 shortcuts as they are, and Ctrl+Alt+Del and the Windows sign-in exist only for Windows.
 
+**Windows sign-in.** Within 10 s of connecting to a PC on its lock screen, or (from 1.4.0) on
+its sign-in screen after a restart, every app sends the saved PIN or password as `Unlock`, or
+asks for it once per window. The service sends Ctrl+Alt+Del (`SendSAS`), and the agent lifts
+the curtain with Ctrl, types the secret and presses Enter only if Windows is still locked, so
+a PIN that signed in by itself never sends Enter to an app.
+
+**Ctrl three times.** During a session the agent watches the PC's own keyboards through raw
+input (`win/localkeys.rs`, a hidden window registered with `RIDEV_INPUTSINK` on the input
+desktop): keys Glide injects come from no device and never count, and no key is delayed, as a
+keyboard hook would. Three quick Ctrl taps within 2 s, with no other key in between
+(`gesture.rs`), end the session with `ENDED_AT_PC`: viewers from 1.4.0 show it and don't
+reconnect. For 10 s the PC then turns viewers away, as busy for older ones, which would
+otherwise reconnect at once. Windows stays signed in.
+
 ## Updates
 
 `scripts/release.sh x.y.z` builds every app, signs them and publishes on the relay (GitHub

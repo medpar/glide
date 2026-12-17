@@ -37,6 +37,10 @@ final class SessionViewController: UIViewController, RemoteSessionDelegate {
     private var frameSize = CGSize.zero
     private var reconnectAttempt = 0
     private let maxAttempts = 20
+    /// Until when a locked PC is signed in to by itself: just after connecting.
+    private var autoSignInUntil = Date.distantPast
+    /// This session asked for the Windows sign-in once already.
+    private var askedSignIn = false
     private var reconnectTimer: Timer?
     private var closing = false
     /// Put away while the app is in the background; connects again on return.
@@ -376,6 +380,9 @@ final class SessionViewController: UIViewController, RemoteSessionDelegate {
             more.append(UIAction(title: "Send Ctrl+Alt+Del", image: UIImage(systemName: "lock")) { [weak self] _ in
                 self?.input.sendCtrlAltDel()
             })
+            more.append(UIAction(title: "Unlock PC", image: UIImage(systemName: "lock.open")) { [weak self] _ in
+                self?.unlockPC()
+            })
         }
         if sessionView.viewport.zoom > 1.01 {
             more.append(UIAction(title: "Zoom to Fit", image: UIImage(systemName: "arrow.down.right.and.arrow.up.left")) { [weak self] _ in
@@ -481,6 +488,7 @@ final class SessionViewController: UIViewController, RemoteSessionDelegate {
         pc.hostName = e.host.name
         pc.hostOS = e.host.os
         if case .reconnecting = overlay.phase {} else { overlay.phase = .connecting("Starting the session…") }
+        autoSignInUntil = Date().addingTimeInterval(10)
         apply(e.host)
         if Prefs.sound == .onThisDevice { session?.startAudio() }
         // PCs before 1.0.3 only fit when asked after connecting.
@@ -503,6 +511,46 @@ final class SessionViewController: UIViewController, RemoteSessionDelegate {
             pc.display = d.id
             PCStore.shared.update(pcID) { $0.display = d.id }
         }
+        // Sign in to Windows on connecting: with the saved PIN or password,
+        // or by asking for it once.
+        if platform == .windows, info.needsSignIn, Date() < autoSignInUntil {
+            autoSignInUntil = .distantPast
+            if let secret = PCStore.shared.unlockSecret(pcID) {
+                session?.command(["unlock": secret])
+            } else if !askedSignIn {
+                askedSignIn = true
+                askSignIn(signedOut: info.desktop == "SignedOut")
+            }
+        }
+    }
+
+    private func unlockPC() {
+        if let secret = PCStore.shared.unlockSecret(pcID) {
+            session?.command(["unlock": secret])
+        } else {
+            askSignIn(signedOut: false)
+        }
+    }
+
+    private func askSignIn(signedOut: Bool) {
+        guard presentedViewController == nil else { return }
+        let a = UIAlertController(title: signedOut ? "Sign in to \(pc.displayName)" : "Unlock \(pc.displayName)",
+                                  message: "Enter the PIN or password you use to sign in to Windows. Glide remembers it on this \(Device.model).",
+                                  preferredStyle: .alert)
+        a.addTextField { f in
+            f.isSecureTextEntry = true
+            f.placeholder = "PIN or password"
+            f.accessibilityIdentifier = "windows-sign-in"
+        }
+        a.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        let ok = UIAlertAction(title: signedOut ? "Sign In" : "Unlock", style: .default) { [weak self, weak a] _ in
+            guard let self, let secret = a?.textFields?.first?.text, !secret.isEmpty else { return }
+            PCStore.shared.setUnlockSecret(self.pcID, secret)
+            self.session?.command(["unlock": secret])
+        }
+        a.addAction(ok)
+        a.preferredAction = ok
+        present(a, animated: true)
     }
 
     func sessionClipboard(_ event: ClipboardEvent) {

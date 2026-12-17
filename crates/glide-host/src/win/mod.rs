@@ -15,6 +15,7 @@ pub mod engine;
 pub mod icon;
 pub mod input;
 pub mod install;
+pub mod localkeys;
 pub mod mft;
 pub mod pipe;
 pub mod power;

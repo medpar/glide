@@ -210,6 +210,11 @@ struct HostInfo: Decodable {
     let desktop: String
 
     var activeDisplay: DisplayInfo? { displays.first { $0.id == active_display } ?? displays.first }
+    /// Glide can sign in for the user: on the lock screen, and from 1.4.0 on
+    /// the sign-in screen after a restart.
+    var needsSignIn: Bool {
+        desktop == "Locked" || (desktop == "SignedOut" && version.compare("1.4.0", options: .numeric) != .orderedAscending)
+    }
 }
 
 struct HostStats: Decodable {
@@ -277,6 +282,7 @@ struct SessionError: Equatable {
         case "incompatible": "Glide versions don't match"
         case "relay_unreachable": "No internet connection"
         case "closed": "The session ended"
+        case "ended_at_pc": "Someone at the PC ended the session"
         case "invalid": "Something's wrong with this PC's settings"
         default: "The connection was lost"
         }
@@ -293,6 +299,7 @@ struct SessionError: Equatable {
         case "incompatible": "Update Glide on the PC and on this \(Device.model)."
         case "relay_unreachable": "Check this \(Device.model)'s internet connection and try again."
         case "closed": message.flatMap { $0.isEmpty ? nil : $0 } ?? "The PC ended the session."
+        case "ended_at_pc": "Ctrl was pressed three times on the PC's own keyboard."
         case "invalid": message ?? ""
         default: "Check the network on both devices and try again."
         }

@@ -183,6 +183,7 @@ public sealed partial class SessionWindow : Window
                 break;
             case Native.EvHostInfo:
                 host = Parse(json, Json.Default.HostInfo) ?? host;
+                CheckSignIn();
                 break;
             case Native.EvStats:
                 stats = Parse(json, Json.Default.StatsEvent) ?? stats;
@@ -246,6 +247,8 @@ public sealed partial class SessionWindow : Window
         App.Store.SetActive(pc.Id, true);
         ShowName();
         host = e.Host;
+        autoSignInUntil = DateTime.UtcNow.AddSeconds(10);
+        CheckSignIn();
         if (phase != Phase.Reconnecting) ShowPhase(Phase.Connecting, "Starting the session…");
         // PCs before 1.0.3 only fit when asked after connecting.
         if (Version.TryParse(e.Host.Version, out var v) && v < new Version(1, 0, 3)) Fit(0.3, force: true);
@@ -287,6 +290,7 @@ public sealed partial class SessionWindow : Window
         "incompatible" => "Glide versions don't match",
         "relay_unreachable" => "No internet connection",
         "closed" => "The session ended",
+        "ended_at_pc" => "Someone at the PC ended the session",
         _ => "The connection was lost",
     };
 
@@ -301,6 +305,7 @@ public sealed partial class SessionWindow : Window
         "incompatible" => "Update Glide on the PC and on this computer.",
         "relay_unreachable" => "Check this computer's internet connection and try again.",
         "closed" => string.IsNullOrEmpty(e.Message) ? "The PC ended the session." : e.Message,
+        "ended_at_pc" => "Ctrl was pressed three times on the PC's own keyboard.",
         _ => "Check the network on both computers and try again.",
     };
 
@@ -661,6 +666,7 @@ public sealed partial class SessionWindow : Window
         var menu = new MenuFlyout();
         var live = session != null && hasPicture;
         Item(menu, "Send Ctrl+Alt+Del", live, () => session?.Command("{\"sas\":true}"));
+        if (host?.Os.StartsWith("Windows", StringComparison.OrdinalIgnoreCase) == true) Item(menu, "Unlock PC", live, UnlockPc);
         if (host is { Displays.Count: > 1 } h)
         {
             var displays = new MenuFlyoutSubItem { Text = "Display", IsEnabled = live };
@@ -688,6 +694,73 @@ public sealed partial class SessionWindow : Window
         menu.Items.Add(new MenuFlyoutSeparator());
         Item(menu, "Disconnect", true, Close);
         return menu;
+    }
+
+    // Windows sign-in
+
+    /// <summary>Until when a locked PC is signed in to by itself: just after connecting.</summary>
+    DateTime autoSignInUntil = DateTime.MinValue;
+    /// <summary>This window asked for the Windows sign-in once already.</summary>
+    bool askedSignIn;
+
+    /// <summary>Signs in to Windows on connecting: with the saved PIN or password, or by asking for it once.</summary>
+    void CheckSignIn()
+    {
+        if (host is not { NeedsSignIn: true } h || DateTime.UtcNow >= autoSignInUntil) return;
+        autoSignInUntil = DateTime.MinValue;
+        if (Store.UnlockSecret(pc.Id) is { } secret)
+        {
+            SendUnlock(secret);
+        }
+        else if (!askedSignIn)
+        {
+            askedSignIn = true;
+            _ = AskSignInAsync(h.Desktop == "SignedOut");
+        }
+    }
+
+    void UnlockPc()
+    {
+        if (Store.UnlockSecret(pc.Id) is { } secret) SendUnlock(secret);
+        else _ = AskSignInAsync(false);
+    }
+
+    void SendUnlock(string secret) => session?.Command($"{{\"unlock\":\"{JsonEncodedText.Encode(secret)}\"}}");
+
+    async Task AskSignInAsync(bool signedOut)
+    {
+        if (dialogOpen || Content.XamlRoot == null) return;
+        var box = new PasswordBox { PlaceholderText = "PIN or password" };
+        var remember = new CheckBox { Content = "Remember on this computer", IsChecked = true };
+        var body = new StackPanel { Spacing = 12, Width = 320 };
+        body.Children.Add(new TextBlock { Text = "Enter the PIN or password you use to sign in to Windows.", TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(box);
+        body.Children.Add(remember);
+        var dialog = new ContentDialog
+        {
+            Title = signedOut ? $"Sign in to {pc.DisplayName}" : $"Unlock {pc.DisplayName}",
+            Content = body,
+            PrimaryButtonText = signedOut ? "Sign In" : "Unlock",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+            Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+        };
+        dialogOpen = true;
+        UpdateKeyboard();
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && box.Password.Length > 0)
+            {
+                if (remember.IsChecked == true) Store.SetUnlockSecret(pc.Id, box.Password);
+                SendUnlock(box.Password);
+            }
+        }
+        finally
+        {
+            dialogOpen = false;
+            UpdateKeyboard();
+        }
     }
 
     static void Item(MenuFlyout menu, string text, bool enabled, Action action)

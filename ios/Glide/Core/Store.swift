@@ -170,7 +170,10 @@ final class PCStore: ObservableObject {
 
     func remove(_ id: UUID) {
         pcs.removeAll { $0.id == id }
-        if !readOnly { setPassword(id, nil) }
+        if !readOnly {
+            setPassword(id, nil)
+            setUnlockSecret(id, nil)
+        }
         save()
     }
 
@@ -181,6 +184,10 @@ final class PCStore: ObservableObject {
     // The PC's Glide password, used when it asks to pair.
     func password(_ id: UUID) -> String? { Keychain.get("password-\(id.uuidString)") }
     func setPassword(_ id: UUID, _ password: String?) { Keychain.set("password-\(id.uuidString)", password) }
+
+    // The PIN or password that signs in to Windows, typed on the PC's lock screen.
+    func unlockSecret(_ id: UUID) -> String? { Keychain.get("unlock-\(id.uuidString)") }
+    func setUnlockSecret(_ id: UUID, _ secret: String?) { Keychain.set("unlock-\(id.uuidString)", secret) }
 
     func useSampleData(_ list: [PC], online: [String: Bool]) {
         stopPolling()

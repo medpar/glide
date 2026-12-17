@@ -31,6 +31,7 @@
         <Grid MinHeight="180">
             <StackPanel x:Name="GeneralPanel" Spacing="8">
                 <TextBox x:Name="NameBox" Header="Display name" />
+                <PasswordBox x:Name="SignInBox" Header="Windows sign-in" />
                 <CheckBox x:Name="ReconnectBox" Margin="0,4,0,0" Content="Reconnect if the connection is dropped" />
                 <CheckBox x:Name="SwapBox" Content="Swap mouse buttons" />
             </StackPanel>

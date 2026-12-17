@@ -14,9 +14,11 @@ struct PCEditor: View {
     @State private var pc: PC
     @State private var idText: String
     @State private var password = ""
+    @State private var signIn = ""
     private let original: PC
     private let isNew: Bool
     private let hasPassword: Bool
+    private let hasSignIn: Bool
 
     init(request: EditorRequest) {
         _pc = State(initialValue: request.pc)
@@ -24,6 +26,7 @@ struct PCEditor: View {
         original = request.pc
         isNew = request.isNew
         hasPassword = !request.isNew && PCStore.shared.password(request.pc.id) != nil
+        hasSignIn = !request.isNew && PCStore.shared.unlockSecret(request.pc.id) != nil
     }
 
     var body: some View {
@@ -54,6 +57,18 @@ struct PCEditor: View {
                     }
                 } footer: {
                     Text("It's set in Glide on the PC. You only need it the first time.")
+                }
+                // Unknown until the first connection; a Mac or Linux computer has no use for it.
+                if pc.hostOS.isEmpty || pc.platform == .windows {
+                    Section {
+                        LabeledContent("Windows sign-in") {
+                            SecureField("Windows sign-in", text: $signIn, prompt: Text(hasSignIn ? "Saved" : "Optional"))
+                                .multilineTextAlignment(.trailing)
+                                .accessibilityIdentifier("windows-sign-in")
+                        }
+                    } footer: {
+                        Text("Your Windows PIN or password. Glide types it when the PC is locked.")
+                    }
                 }
             }
             .navigationTitle(isNew ? "Add PC" : "Edit PC")
@@ -108,6 +123,7 @@ struct PCEditor: View {
         }
         store.upsert(saved)
         if !password.isEmpty { store.setPassword(saved.id, password) }
+        if !signIn.isEmpty { store.setUnlockSecret(saved.id, signIn) }
         dismiss()
     }
 }

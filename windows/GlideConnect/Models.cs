@@ -122,6 +122,18 @@ sealed class HostInfo
     public string Version { get; set; } = "";
     public List<DisplayInfo> Displays { get; set; } = [];
     public uint ActiveDisplay { get; set; }
+    /// <summary>Normal, Locked, Secure or SignedOut.</summary>
+    public string Desktop { get; set; } = "";
+
+    /// <summary>
+    /// Glide can sign in to Windows for the user: on the lock screen, and from
+    /// 1.4.0 on the sign-in screen after a restart.
+    /// </summary>
+    [JsonIgnore]
+    public bool NeedsSignIn =>
+        Os.StartsWith("Windows", StringComparison.OrdinalIgnoreCase)
+        && (Desktop == "Locked"
+            || (Desktop == "SignedOut" && System.Version.TryParse(Version.Split('-', '+')[0], out var v) && v >= new System.Version(1, 4, 0)));
 }
 
 sealed class ConnectedEvent

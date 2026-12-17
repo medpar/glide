@@ -149,7 +149,8 @@ impl CmdSink for PipeSink {
                 let session = unsafe { WTSGetActiveConsoleSessionId() };
                 let state = super::desktop::state_for(session);
                 info!("unlock requested; session {session} is {state:?}");
-                if state == glide_core::DesktopState::Locked {
+                // Locked, or the sign-in screen after a restart.
+                if matches!(state, glide_core::DesktopState::Locked | glide_core::DesktopState::SignedOut) {
                     super::desktop::send_sas();
                 }
                 AgentCmd::Unlock(secret)

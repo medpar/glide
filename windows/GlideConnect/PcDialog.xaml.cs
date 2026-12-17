@@ -20,6 +20,7 @@ public sealed partial class PcDialog : ContentDialog
         IdBox.Text = Pc.FormatId(pc.HostId);
         NameBox.Text = pc.FriendlyName ?? "";
         NameBox.PlaceholderText = string.IsNullOrEmpty(pc.HostName) ? "Optional" : pc.HostName;
+        SignInBox.PlaceholderText = !isNew && Store.HasUnlockSecret(pc.Id) ? "Saved" : "Optional";
         ReconnectBox.IsChecked = pc.Reconnect;
         SwapBox.IsChecked = pc.SwapMouseButtons;
         FullScreenBox.IsChecked = pc.StartFullScreen;
@@ -88,5 +89,6 @@ public sealed partial class PcDialog : ContentDialog
         pc.Clipboard = Choices.Clipboard[Math.Max(0, ClipboardBox.SelectedIndex)].Wire;
         pc.Sound = Choices.Sound[Math.Max(0, SoundBox.SelectedIndex)].Wire;
         App.Store.Upsert(pc);
+        if (SignInBox.Password.Length > 0) Store.SetUnlockSecret(pc.Id, SignInBox.Password);
     }
 }
