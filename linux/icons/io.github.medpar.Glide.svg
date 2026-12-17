@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="114" x2="0" y2="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#124dcc"/>
+      <stop offset="1" stop-color="#338cff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="38.00" cy="25.60" r="78.00" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="shape">
+      <rect x="12" y="10" width="104" height="104" rx="22"/>
+    </clipPath>
+  </defs>
+  <rect x="12" y="14" width="104" height="104" rx="22" fill="#0b3489"/>
+  <g clip-path="url(#shape)">
+    <rect x="12" y="10" width="104" height="104" fill="url(#bg)"/>
+    <rect x="12" y="10" width="104" height="104" fill="url(#glow)"/>
+  </g>
+  <path d="M 40.08,40.16 L 60.88,62.00 L 40.08,83.84" fill="none" stroke="#ffffff" stroke-opacity="0.38" stroke-width="8.84" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 58.80,40.16 L 79.60,62.00 L 58.80,83.84" fill="none" stroke="#ffffff" stroke-opacity="1.0" stroke-width="10.92" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

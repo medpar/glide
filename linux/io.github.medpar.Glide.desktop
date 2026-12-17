@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Glide
+GenericName=Remote Desktop
+Comment=Connect to your PC from anywhere
+Exec=glide-linux
+TryExec=glide-linux
+Icon=io.github.medpar.Glide
+Terminal=false
+Categories=Network;RemoteAccess;GTK;
+Keywords=remote;desktop;rdp;vnc;pc;windows;screen;sharing;
+StartupNotify=true
+StartupWMClass=io.github.medpar.Glide
