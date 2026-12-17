@@ -1,0 +1,146 @@
+name: ios
+
+# Glide for iPhone and iPad in the iOS Simulator: unit tests, every screen in
+# portrait and landscape, and sessions with a synthetic PC on a local relay
+# (gestures, keyboard, decode and display figures over the relay and direct).
+# Then the build for devices, unsigned. Screenshots and figures land in the
+# artifact.
+
+on:
+  push:
+    branches: [xp/ios]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      RELAY: http://127.0.0.1:8787
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Pick simulators
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+          # The newest iPhone Pro and 13-inch iPad Pro.
+          xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          best = {}
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m:
+                  continue
+              v = (int(m[1]), int(m[2]))
+              for d in devices:
+                  for kind, pattern in (("IPHONE", r"iPhone \d+ Pro$"), ("IPAD", r"iPad Pro (13|\(12\.9)")):
+                      if re.match(pattern, d["name"]) and (kind not in best or v > best[kind][0]):
+                          best[kind] = (v, d["udid"], d["name"])
+          for kind, (v, udid, name) in best.items():
+              print(f"{kind}={udid}")
+              print(f"{kind}: {name}, iOS {v[0]}.{v[1]}", file=sys.stderr)
+          ' >> "$GITHUB_ENV"
+          mkdir -p results shots
+      - name: Unit tests
+        run: |
+          xcodebuild test -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -derivedDataPath build \
+            -destination "id=$IPHONE" -only-testing:GlideTests -resultBundlePath results/unit.xcresult
+      - name: A synthetic PC on a local relay
+        run: |
+          cargo build --release -p glide-host
+          (cd server && npm ci --no-audit --no-fund)
+          (cd server && npx wrangler dev --port 8787 --ip 127.0.0.1 > "$RUNNER_TEMP/wrangler.log" 2>&1 &)
+          for i in $(seq 1 90); do curl -sf $RELAY/v1/ping > /dev/null && break; sleep 1; done
+          target/release/glide --console --synthetic --config "$RUNNER_TEMP/host.json" --relay $RELAY \
+            --password test-pw > "$RUNNER_TEMP/host.log" 2>&1 &
+          for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/host.json" ] && break; sleep 1; done; sleep 2
+          echo "HOST_ID=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["host_id"])' "$RUNNER_TEMP/host.json")" >> "$GITHUB_ENV"
+      - name: iPhone UI tests
+        run: |
+          # The runner's pasteboard can take the clipboard test's text.
+          TEST_RUNNER_GLIDE_TEST_CLIPBOARD=1 \
+          TEST_RUNNER_GLIDE_TEST_HOST_ID=$HOST_ID TEST_RUNNER_GLIDE_TEST_RELAY=$RELAY \
+          xcodebuild test -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -derivedDataPath build \
+            -destination "id=$IPHONE" -only-testing:GlideUITests -resultBundlePath results/iphone.xcresult
+      - name: iPad UI tests
+        if: ${{ !cancelled() && env.IPAD != '' }}
+        run: |
+          TEST_RUNNER_GLIDE_TEST_HOST_ID=$HOST_ID TEST_RUNNER_GLIDE_TEST_RELAY=$RELAY \
+          xcodebuild test -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -derivedDataPath build \
+            -destination "id=$IPAD" -only-testing:GlideUITests -resultBundlePath results/ipad.xcresult
+      - name: Figures
+        if: ${{ !cancelled() }}
+        run: |
+          # A new picture every frame, as when scrolling, for the steady frame rate.
+          pkill -f "glide --console --synthetic" || true; sleep 1
+          GLIDE_SYNTHETIC_MOTION=1 target/release/glide --console --synthetic --config "$RUNNER_TEMP/host.json" \
+            --relay $RELAY --password test-pw >> "$RUNNER_TEMP/host.log" 2>&1 &
+          sleep 3
+          for direct in NO YES; do
+            xcrun simctl launch --console-pty --terminate-running-process "$IPHONE" io.github.medpar.glide.ios \
+              --connect $HOST_ID --password test-pw -relay $RELAY -allowDirect $direct --figures \
+              > "shots/figures-direct-$direct.txt" 2>&1 &
+            LAUNCH=$!
+            sleep 30
+            xcrun simctl terminate "$IPHONE" io.github.medpar.glide.ios || true
+            wait $LAUNCH || true
+          done
+          grep -h FIGURES shots/figures-*.txt
+      - name: Build for devices
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -configuration Release \
+            -derivedDataPath build -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO build
+          ls -l build/Build/Products/Release-iphoneos/Glide.app/Glide
+      - name: Results and screenshots
+        if: always()
+        run: |
+          cp "$RUNNER_TEMP"/*.log shots/ 2>/dev/null || true
+          for r in results/*.xcresult; do
+            n=$(basename "$r" .xcresult)
+            echo "== $n"
+            xcrun xcresulttool get test-results tests --path "$r" | python3 -c '
+          import json, sys
+          def walk(node):
+              if node.get("nodeType") == "Test Case":
+                  print(node.get("result"), node.get("name"))
+              if node.get("nodeType") == "Failure Message":
+                  print("   ", node.get("name"))
+              for child in node.get("children", []):
+                  walk(child)
+          for node in json.load(sys.stdin)["testNodes"]:
+              walk(node)
+          ' || true
+            xcrun xcresulttool export attachments --path "$r" --output-path "shots/$n" > /dev/null || continue
+            # Screenshots by name; failure snapshots keep their text.
+            python3 -c '
+          import json, os, sys
+          d = sys.argv[1]
+          for test in json.load(open(os.path.join(d, "manifest.json"))):
+              for a in test["attachments"]:
+                  src = os.path.join(d, a["exportedFileName"])
+                  name = a["suggestedHumanReadableName"].split("_0_")[0]
+                  if src.endswith(".png"):
+                      os.rename(src, os.path.join(d, name + ".png"))
+                  elif not src.endswith(".txt"):
+                      os.remove(src)
+          ' "shots/$n"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios
+          path: shots

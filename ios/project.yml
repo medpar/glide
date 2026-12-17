@@ -1,0 +1,88 @@
+name: GlideMobile
+options:
+  bundleIdPrefix: io.github.medpar
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    DEAD_CODE_STRIPPING: YES
+    SWIFT_STRICT_CONCURRENCY: minimal
+    # The Rust library is built for arm64 only (devices and Apple silicon simulators).
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    # The Rust build below reads and writes outside the project folder.
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  Glide:
+    type: application
+    platform: iOS
+    sources:
+      - path: Glide
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.medpar.glide.ios
+        PRODUCT_NAME: Glide
+        INFOPLIST_FILE: Glide/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "1.3.3"
+        CURRENT_PROJECT_VERSION: "10303"
+        # scripts/ios-install.sh sets your relay; the Rust library's default comes from it.
+        GLIDE_RELAY_URL: "https://relay.invalid"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/GlideBridge
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../target/aarch64-apple-ios/release
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../target/aarch64-apple-ios-sim/release
+        OTHER_LDFLAGS: -lglide_client -framework Security -framework CoreFoundation -liconv
+    preBuildScripts:
+      - name: Build Rust core
+        basedOnDependencyAnalysis: false
+        script: |
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          # Xcode points SDKROOT at the iOS SDK, but cargo's build scripts run on this Mac.
+          unset SDKROOT
+          case "$PLATFORM_NAME" in
+            iphonesimulator) TARGET=aarch64-apple-ios-sim ;;
+            *) TARGET=aarch64-apple-ios ;;
+          esac
+          cd "$SRCROOT/.."
+          cargo build --release -p glide-client --target "$TARGET"
+  GlideTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: GlideTests
+    dependencies:
+      - target: Glide
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.medpar.glide.ios.tests
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/GlideBridge
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Glide.app/Glide
+        BUNDLE_LOADER: $(TEST_HOST)
+  GlideUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: GlideUITests
+    dependencies:
+      - target: Glide
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.medpar.glide.ios.uitests
+        TEST_TARGET_NAME: Glide
+schemes:
+  Glide:
+    build:
+      targets:
+        Glide: all
+    test:
+      targets:
+        - GlideTests
+        - GlideUITests
