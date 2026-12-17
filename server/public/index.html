@@ -93,28 +93,59 @@
     font-size: 13px;
     color: var(--muted);
   }
+  h3 {
+    margin: 22px 0 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  pre {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    overflow-x: auto;
+    font: 12.5px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
 </style>
 </head>
 <body>
 <main>
   <img class="icon" src="/icon.png" alt="" width="88" height="88">
   <h1>Glide</h1>
-  <p class="lede">Your Windows PC, from your Mac.</p>
+  <p class="lede">Your Mac, Windows PC or Linux computer, from any of the others.</p>
 
   <div class="downloads">
     <a class="button primary" href="/dl/Glide.zip">Download for Mac <span>Apple silicon</span></a>
-    <a class="button" href="/dl/GlideSetup.exe">Download for Windows <span>Windows 10 and 11</span></a>
+    <a class="button" href="/dl/GlideSetup.exe">Download for Windows <span>Share this PC</span></a>
+    <a class="button" href="/dl/GlideConnectSetup.exe">Glide Connect for Windows <span>Reach other computers</span></a>
+    <a class="button" href="/dl/glide-linux-x86_64.tar.gz">Download for Linux <span>x86-64</span></a>
+    <a class="button" href="/dl/glide-linux-aarch64.tar.gz">Download for Linux <span>ARM64</span></a>
   </div>
 
   <h2>Set up</h2>
   <ol>
-    <li>On the PC, run GlideSetup.exe and choose a password.</li>
+    <li>On the computer you want to reach, turn on sharing and choose a password: on a PC, run GlideSetup.exe; on a Mac, open Glide › Settings › Sharing; on Linux, open Glide › Preferences › Sharing.</li>
     <li>Note the 9-digit ID that Glide shows.</li>
-    <li>On the Mac, open Glide and add a PC with that ID.</li>
+    <li>On the computer you're at, open Glide and add that ID.</li>
   </ol>
 
-  <p class="note">If macOS won't open Glide the first time, choose Open Anyway in System Settings › Privacy &amp; Security. If Windows shows “Windows protected your PC”, choose More info › Run anyway. Both apps update themselves after that.</p>
+  <h3>Linux: install</h3>
+  <pre><code data-origin>tar xzf glide-linux-*.tar.gz &amp;&amp; glide/install.sh</code></pre>
+
+  <h3>Linux servers and VMs</h3>
+  <pre><code data-origin>curl -fsSL ORIGIN/dl/glide-linux-$(uname -m).tar.gz | tar xz
+glide/install.sh
+~/.local/bin/glide --set-password
+systemctl --user enable --now glide-host.service
+sudo loginctl enable-linger $USER</code></pre>
+
+  <p class="note">Linux needs GNOME 46 or later on Wayland, or a server with GNOME Shell installed. If macOS won't open Glide the first time, choose Open Anyway in System Settings › Privacy &amp; Security. If Windows shows “Windows protected your PC”, choose More info › Run anyway. Every app updates itself after that.</p>
   <p class="note">Version <span id="version">1.3.3</span></p>
 </main>
+<script>
+  // Commands that download from this site name it as the browser sees it.
+  for (const el of document.querySelectorAll("[data-origin]")) el.textContent = el.textContent.replace("ORIGIN", location.origin);
+</script>
 </body>
 </html>
