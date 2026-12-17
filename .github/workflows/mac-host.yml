@@ -1,0 +1,339 @@
+name: mac-host
+
+# The Mac host on a real Mac: ScreenCaptureKit, VideoToolbox (or OpenH264),
+# Quartz input, the pointer, the clipboard both ways, SSH and files, against
+# a local relay, on macOS 15 and 26. The runners' screens are 1024x768.
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/glide-core/**", "crates/glide-host/**", "crates/glide-client/**", "server/src/**", "Cargo.*", ".github/workflows/mac-host.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac-host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_LOG: info,quinn=warn
+      RELAY: http://127.0.0.1:8791
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Machine
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.memsize
+          system_profiler SPDisplaysDataType | sed -n '1,30p'
+          csrutil status || true
+          echo "login shell: $(dscl . -read "/Users/$USER" UserShell)"
+
+      - name: Build
+        run: |
+          cargo build --release -p glide-host
+          cargo build --release -p glide-client --features cli
+
+      - name: Unit tests
+        run: |
+          cargo test --release -p glide-core -p glide-host
+          # Which of VideoToolbox's encoders this Mac has.
+          cargo test --release -p glide-host mac::vt -- --nocapture 2>&1 | grep -E "VideoToolbox|skipped|test result"
+
+      - name: Allow screen recording and input for the host
+        run: |
+          # TCC grants for the test binary (the runner's own tools already have them).
+          GLIDE="$PWD/target/release/glide"
+          NOW=$(date +%s)
+          # Named columns: the table grows new ones between macOS versions.
+          row() { echo "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('$1', '$GLIDE', 1, 2, 4, 1, 0, $NOW);"; }
+          SYS="/Library/Application Support/com.apple.TCC/TCC.db"
+          USR="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          for s in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
+            sudo sqlite3 "$SYS" "$(row $s)" || echo "can't write the system TCC database ($s)"
+          done
+          for s in kTCCServicePostEvent kTCCServiceSystemPolicyDownloadsFolder; do
+            sqlite3 "$USR" "$(row $s)" || echo "can't write the user TCC database ($s)"
+          done
+          # macOS 15 asks again every month whether an app may keep recording.
+          defaults write "$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist" "$GLIDE" -date "3024-01-01 00:00:00 +0000"
+          killall cfprefsd || true
+          sudo killall tccd || true
+          sudo sqlite3 "$SYS" "SELECT service, client, auth_value FROM access WHERE client LIKE '%glide%'"
+
+      - name: Start local relay
+        working-directory: server
+        run: |
+          npm ci --no-audit --no-fund
+          nohup npx wrangler dev --port 8791 --ip 127.0.0.1 > ../wrangler.log 2>&1 &
+          for i in $(seq 90); do
+            if curl -fs "$RELAY/v1/ping" > /dev/null; then echo "relay up"; exit 0; fi
+            sleep 1
+          done
+          cat ../wrangler.log
+          exit 1
+
+      - name: Start the host (real capture)
+        run: |
+          mkdir -p logs
+          # Something to type into: TextEdit, with a caret that doesn't blink
+          # (a blinking caret changes the picture twice a second, and the
+          # latency probe needs a still screen).
+          defaults write -g NSTextInsertionPointBlinkPeriodOn -float 100000000
+          defaults write -g NSTextInsertionPointBlinkPeriodOff -float 100000000
+          defaults write com.apple.TextEdit RichText -int 0
+          defaults write com.apple.TextEdit WidthInChars -int 160
+          defaults write com.apple.TextEdit HeightInChars -int 80
+          : > "$RUNNER_TEMP/notes.txt"
+          open -a TextEdit "$RUNNER_TEMP/notes.txt"
+          PW=$(python3 -c "import secrets; print(secrets.token_urlsafe(12))")
+          echo "PW=$PW" >> "$GITHUB_ENV"
+          nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" > logs/host.log 2>&1 &
+          for i in $(seq 30); do [ -s host.json ] && break; sleep 1; done
+          sleep 3
+          echo "ID=$(python3 -c 'import json; print(json.load(open("host.json"))["host_id"])')" >> "$GITHUB_ENV"
+          head -5 logs/host.log
+
+      - name: Session, pointer and clipboard both ways
+        run: |
+          set +e
+          code=0
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 12 --state cli \
+            --min-frames 2 --save-frame logs/session.bmp > logs/cli-session.log 2>&1 &
+          cli=$!
+          sleep 8
+          from_viewer=$(pbpaste)
+          echo "clipboard on the Mac: $from_viewer"
+          printf 'from-mac-42' | pbcopy
+          wait $cli || code=$?
+          cat logs/cli-session.log
+          case "$from_viewer" in "glide test"*) ;; *) echo "FAIL: viewer to Mac clipboard"; code=1 ;; esac
+          grep -q "from-mac-42" logs/cli-session.log || { echo "FAIL: Mac to viewer clipboard"; code=1; }
+          grep -q "cursor true" logs/cli-session.log || { echo "FAIL: no pointer shape"; code=1; }
+          # glide-cli's last move was to (40000, 30000) of 65536: (625, 352) on 1024x768.
+          cat > where.swift <<'EOF'
+          import CoreGraphics
+          let p = CGEvent(source: nil)!.location
+          print("\(Int(p.x.rounded())) \(Int(p.y.rounded()))")
+          EOF
+          where=$(swift where.swift)
+          echo "pointer at $where"
+          [ "$where" = "625 352" ] || { echo "FAIL: pointer not where the viewer put it"; code=1; }
+          exit $code
+
+      - name: Input to picture
+        run: |
+          # "a" typed into TextEdit and erased, ten times.
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --seconds 2 --state cli --min-frames 1 \
+            --probe 10 --probe-key 1e --probe-undo 0e | tee logs/cli-probe.log
+          grep -q "RESULT: OK" logs/cli-probe.log
+
+      - name: Fitted to the viewer's window and scrolling
+        run: |
+          set +e
+          code=0
+          seq 1 5000 | sed 's/^/scrolling line /' > "$RUNNER_TEMP/long.txt"
+          open -a TextEdit "$RUNNER_TEMP/long.txt"
+          sleep 2
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --seconds 2 --state cli --min-frames 1 \
+            --resolution 800x600 --save-frame logs/fitted.bmp | tee logs/cli-fit.log || code=1
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --seconds 2 --state cli --min-frames 1 \
+            --scroll-test 4 --probe-click 0.5,0.5 | tee logs/cli-scroll.log || code=1
+          exit $code
+
+      - name: Sound
+        run: |
+          system_profiler SPAudioDataType | sed -n '1,30p' || true
+          (for i in $(seq 20); do afplay /System/Library/Sounds/Submarine.aiff; done) > logs/afplay.log 2>&1 &
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --seconds 6 --state cli --min-frames 1 --expect-audio | tee logs/cli-audio.log || \
+            echo "no sound came through (see afplay.log: a runner may have no audio device)"
+          cat logs/afplay.log
+
+      - name: SSH through Glide
+        run: |
+          set +e
+          code=0
+          check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; code=1; fi; }
+          cat > ssh_config <<EOF
+          Host mac
+            ProxyCommand $PWD/target/release/glide-cli --relay $RELAY --state $PWD/cli --ssh-proxy $ID
+            HostKeyAlias glide-$ID
+            UserKnownHostsFile $PWD/known_hosts
+            StrictHostKeyChecking accept-new
+            BatchMode yes
+          EOF
+          who=$(ssh -F ssh_config mac whoami); check "runs as the signed-in user: $who" $([ "$who" = "$USER" ]; echo $?)
+          sh=$(ssh -F ssh_config mac 'echo $SHELL'); check "login shell: $sh" $([ -n "$sh" ]; echo $?)
+          ssh -F ssh_config mac 'exit 7'; st=$?; check "exit status: $st" $([ $st = 7 ]; echo $?)
+          text=$(ssh -F ssh_config mac "printf '\303\261\342\202\254'"); check "UTF-8 output: $text" $([ "$text" = "ñ€" ]; echo $?)
+          n=$(ssh -F ssh_config mac 'seq 20000' | wc -l | tr -d ' '); check "20000 lines: $n" $([ "$n" = 20000 ]; echo $?)
+          tty=$(ssh -F ssh_config -tt mac 'test -t 1 && echo terminal' | tr -d '\r'); check "terminal: $tty" $([ "$tty" = terminal ]; echo $?)
+          head -c 5000000 /dev/urandom > blob.bin
+          ssh -F ssh_config mac cat < blob.bin > echo.bin; check "binary stdin and stdout" $(cmp -s blob.bin echo.bin; echo $?)
+          mkdir -p remote
+          printf 'put blob.bin %s/up.bin\nget %s/up.bin back.bin\nls -l %s\n' "$PWD/remote" "$PWD/remote" "$PWD/remote" > sftp.txt
+          sftp -F ssh_config -b sftp.txt mac; check "sftp exit status" $?
+          check "sftp round trip" $(cmp -s blob.bin back.bin; echo $?)
+          scp -F ssh_config blob.bin "mac:$PWD/remote/scp.bin"; check "scp upload" $(cmp -s blob.bin remote/scp.bin; echo $?)
+          exit $code
+
+      - name: Files
+        run: |
+          set +e
+          code=0
+          check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; code=1; fi; }
+          cli() { target/release/glide-cli --relay "$RELAY" --id "$ID" --state cli --files "$@"; }
+          cat > pasteboard.swift <<'EOF'
+          import AppKit
+          // pasteboard.swift read | write PATH: the file URLs on the clipboard.
+          let pb = NSPasteboard.general
+          if CommandLine.arguments[1] == "write" {
+              pb.clearContents()
+              pb.writeObjects([URL(fileURLWithPath: CommandLine.arguments[2]) as NSURL])
+          } else {
+              let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+              urls.forEach { print($0.path) }
+          }
+          EOF
+          head -c 3000000 /dev/urandom > drop.bin
+          cli --send drop.bin | tee logs/cli-send.log
+          check "dropped into Downloads" $(cmp -s drop.bin "$HOME/Downloads/drop.bin"; echo $?)
+
+          cli --paste drop.bin | tee logs/cli-paste.log
+          pasted=$(swift pasteboard.swift read)
+          echo "clipboard files: $pasted"
+          check "pasted onto the Mac's clipboard" $(cmp -s drop.bin "$pasted"; echo $?)
+
+          echo "copied on the Mac" > "$RUNNER_TEMP/copied.txt"
+          swift pasteboard.swift write "$RUNNER_TEMP/copied.txt"
+          mkdir -p fetched
+          cli --fetch-to fetched | tee logs/cli-fetch.log
+          check "fetched the Mac's clipboard files" $(cmp -s "$RUNNER_TEMP/copied.txt" fetched/copied.txt; echo $?)
+
+          mkdir -p shared && echo "from the viewer" > shared/hello.txt
+          cli --share shared --seconds 15 > logs/cli-share.log 2>&1 &
+          share=$!
+          mount_point=""
+          for i in $(seq 20); do
+            mount_point=$(sed -n 's/^shared as //p' logs/cli-share.log)
+            [ -n "$mount_point" ] && break
+            sleep 1
+          done
+          echo "mounted at: $mount_point"
+          for i in $(seq 20); do mount | grep -q "$mount_point" && break; sleep 0.5; done
+          mount | grep -i webdav || true
+          ls -la "$mount_point" "$mount_point/Shared" || true
+          check "shared folder in Finder" $([ "$(cat "$mount_point/Shared/hello.txt" 2>/dev/null)" = "from the viewer" ]; echo $?)
+          wait $share || true
+          sleep 2
+          check "unmounted when the viewer left" $(! mount | grep -q "$mount_point"; echo $?)
+          cat logs/cli-share.log
+          exit $code
+
+      - name: Software encoder (OpenH264)
+        run: |
+          # What a Mac whose media engine fails falls back to.
+          pkill -f "glide --console" || true
+          sleep 1
+          GLIDE_SOFTWARE=1 nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" > logs/host-software.log 2>&1 &
+          sleep 4
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 5 --state cli \
+            --min-frames 2 --save-frame logs/software.bmp 2>&1 | grep -v " INFO " | tee logs/cli-software.log
+          grep -q '"encoder":"OpenH264' logs/cli-software.log
+          grep -q "RESULT: OK" logs/cli-software.log
+
+      - name: The sharing service
+        run: |
+          set +e
+          code=0
+          check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; code=1; fi; }
+          pkill -f "glide --console"
+          sleep 1
+          # As launchd runs it from the helper app: settings and socket in the user's Library.
+          nohup target/release/glide --service > logs/service.out 2>&1 &
+          for i in $(seq 20); do target/release/glide --status > /dev/null 2>&1 && break; sleep 0.5; done
+          target/release/glide --set-relay "$RELAY" > /dev/null
+          printf '%s' "$PW" | target/release/glide --set-password > /dev/null
+          sleep 3
+          st=$(target/release/glide --status)
+          echo "$st" | python3 -c 'import json,sys; s=json.load(sys.stdin); s.pop("id", None); print(json.dumps(s, indent=1))'
+          sid=$(echo "$st" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"].replace(" ", ""))')
+          check "permissions reported" $(echo "$st" | python3 -c 'import json,sys; p=json.load(sys.stdin)["permissions"]; sys.exit(0 if p["screen_recording"] in (True, False) else 1)'; echo $?)
+          target/release/glide-cli --relay "$RELAY" --id "$sid" --password "$PW" --seconds 3 --state cli-service --min-frames 2 | tee logs/cli-service.log
+          check "a session with the service" $(grep -q "RESULT: OK" logs/cli-service.log; echo $?)
+          # An update replaces the executable: once idle, the service makes way.
+          target/release/glide --check-update > /dev/null
+          sleep 2
+          check "keeps running while not updated" $(pgrep -f "glide --service" > /dev/null; echo $?)
+          cp target/release/glide target/release/glide.new && mv -f target/release/glide.new target/release/glide
+          target/release/glide --check-update > /dev/null
+          sleep 3
+          check "exits once replaced and idle" $(! pgrep -f "glide --service" > /dev/null; echo $?)
+          cat ~/Library/Logs/Glide/host.*.log | grep -E "starting|capturing|updated|WARN|ERROR" | head -20
+          exit $code
+
+      # Last, as the runner can't be unlocked again.
+      - name: The lock screen
+        run: |
+          set +e
+          code=0
+          check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; code=1; fi; }
+          nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" > logs/host-locked.log 2>&1 &
+          sleep 4
+          cat > lock.swift <<'EOF'
+          import Foundation
+          import CoreGraphics
+          // What locking from the menu or a hot corner does (login.framework).
+          let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW)
+          typealias Lock = @convention(c) () -> Int32
+          if let f = dlsym(h, "SACLockScreenImmediate") { print("lock:", unsafeBitCast(f, to: Lock.self)()) }
+          Thread.sleep(forTimeInterval: 2)
+          let s = CGSessionCopyCurrentDictionary() as? [String: Any]
+          print("locked:", s?["CGSSessionScreenIsLocked"] ?? "no")
+          EOF
+          swiftc -O lock.swift -o lock 2>&1 | tail -5
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 14 --state cli \
+            --min-frames 2 --save-frame logs/locked.bmp > logs/cli-locked.log 2>&1 &
+          cli=$!
+          sleep 4
+          ./lock
+          wait $cli
+          grep -v " INFO " logs/cli-locked.log
+          check "the viewer sees the Mac lock" $(grep -q "desktop states: \[Normal, Locked\]" logs/cli-locked.log; echo $?)
+          check "the picture goes on while locked" $(grep -q "RESULT: OK" logs/cli-locked.log; echo $?)
+          # A viewer that connects to the locked Mac types on its lock screen
+          # (locked-new.bmp shows the password field filling up).
+          target/release/glide-cli --relay "$RELAY" --id "$ID" --password "$PW" --seconds 8 --state cli \
+            --min-frames 1 --save-frame logs/locked-new.bmp --probe 2 --probe-key 1e --probe-undo 0e 2>&1 \
+            | grep -v " INFO " | tee logs/cli-locked-new.log
+          check "connects to a locked Mac" $(grep -q "desktop Locked" logs/cli-locked-new.log; echo $?)
+          check "typing reaches the lock screen" $(grep -q "probe: input to picture" logs/cli-locked-new.log; echo $?)
+          exit $code
+
+      - name: Host status and logs
+        if: always()
+        run: |
+          pkill -f "glide --console" || true
+          pkill -f "glide --service" || true
+          sleep 1
+          cp ~/Library/Logs/Glide/host.*.log logs/ 2>/dev/null || true
+          grep -E "capturing|encoder|sound|clipboard|WARN|ERROR" logs/host.log | head -80 || true
+          cp wrangler.log logs/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-host-${{ matrix.os }}
+          path: logs/
