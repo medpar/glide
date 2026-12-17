@@ -24,6 +24,16 @@ const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 /// Mutter's cursor modes: the pointer travels as metadata beside the picture.
 const CURSOR_METADATA: u32 = 2;
 
+/// How long a call to GNOME may take. A shell that stopped answering must
+/// not hold the host: its calls fail, and the desktop supervisor restarts a
+/// headless shell of ours that stays that way.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A new connection to the session bus whose calls give up after `CALL_TIMEOUT`.
+pub fn session_bus() -> zbus::Result<Connection> {
+    zbus::blocking::connection::Builder::session()?.method_timeout(CALL_TIMEOUT).build()
+}
+
 /// A proxy that reads properties when asked (no cache, no extra round trips).
 pub fn proxy(conn: &Connection, dest: &'static str, path: &str, iface: &'static str) -> zbus::Result<Proxy<'static>> {
     zbus::blocking::proxy::Builder::<Proxy<'static>>::new(conn)
@@ -81,7 +91,7 @@ impl Session {
     /// only the connection that made a session use it. `screens` adds a
     /// screen cast session for recording screens (not needed for the clipboard).
     pub fn new(screens: bool) -> Result<Session> {
-        let conn = Connection::session().context("connecting to the session bus")?;
+        let conn = session_bus().context("connecting to the session bus")?;
         let conn = &conn;
         let shared = Arc::new(Shared::default());
         // Listen before anything starts: the streams' nodes are announced once.

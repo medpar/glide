@@ -188,7 +188,7 @@ fn supervise(d: &Desktop) {
     };
     loop {
         if session_bus.is_none() {
-            session_bus = Connection::session().map_err(|e| log(format!("desktop: no session bus ({e}); is dbus-user-session installed?"))).ok();
+            session_bus = mutter::session_bus().map_err(|e| log(format!("desktop: no session bus ({e}); is dbus-user-session installed?"))).ok();
         }
         let Some(bus) = session_bus.clone() else {
             d.update(|st| st.mode = Mode::Unsupported(NEEDS_GNOME.into()));
@@ -227,13 +227,19 @@ fn supervise(d: &Desktop) {
                 d.update(|st| st.mode = Mode::Unsupported(NEEDS_GNOME.into()));
             }
         } else if ours {
-            // Starting, or it died.
+            // Starting, stuck or dead. A shell that stopped answering for a
+            // minute is restarted: nobody can reach the computer through it.
             let dead = shell_exited(d);
-            let slow = started_at.is_some_and(|t| t.elapsed() > Duration::from_secs(60));
-            if dead || slow {
+            let since = *started_at.get_or_insert_with(Instant::now);
+            let stuck = since.elapsed() > Duration::from_secs(60);
+            if dead || stuck {
                 failures += 1;
-                log(format!("desktop: the headless shell {}", if dead { "stopped" } else { "didn't come up" }));
+                log(format!("desktop: the headless shell {}", if dead { "stopped" } else { "isn't answering" }));
+                if stuck && !dead {
+                    kill_shell(d);
+                }
                 stop_shell(d);
+                started_at = None;
                 retry_at = Instant::now() + Duration::from_secs((5 * failures as u64).min(60));
             }
         } else if Instant::now() >= retry_at {
@@ -343,6 +349,19 @@ fn unit_active() -> bool {
     Command::new("systemctl").args(["--user", "is-active", "--quiet", SHELL_UNIT]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+/// Kills a shell that stopped answering, which wouldn't heed SIGTERM.
+fn kill_shell(d: &Desktop) {
+    match &mut d.st.lock().unwrap().shell {
+        Some(Shell::Child(c)) => {
+            let _ = c.kill();
+        }
+        Some(Shell::Unit) => {
+            let _ = Command::new("systemctl").args(["--user", "kill", "--signal=SIGKILL", SHELL_UNIT]).stderr(Stdio::null()).status();
+        }
+        None => {}
+    }
+}
+
 fn stop_shell(d: &Desktop) {
     let shell = d.st.lock().unwrap().shell.take();
     match shell {
@@ -375,7 +394,7 @@ impl Awake {
     pub fn hold() -> Awake {
         const SUSPEND: u32 = 4;
         const IDLE: u32 = 8;
-        let cookie = Connection::session().ok().and_then(|c| {
+        let cookie = mutter::session_bus().ok().and_then(|c| {
             let p = mutter::proxy(&c, "org.gnome.SessionManager", "/org/gnome/SessionManager", "org.gnome.SessionManager").ok()?;
             let cookie: u32 = p.call("Inhibit", &("glide", 0u32, "A remote session is open", SUSPEND | IDLE)).ok()?;
             Some((c, cookie))
