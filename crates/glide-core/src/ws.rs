@@ -6,6 +6,8 @@
 //!   (WPAD/PAC), proxy authentication (NTLM/Kerberos) and the Windows
 //!   certificate store. That is what makes Glide work on locked-down
 //!   networks where a direct connection is refused or TLS is inspected.
+//! * iOS: the system checks the relay's certificate (rustls-platform-verifier),
+//!   since an iPhone has no certificate files for rustls-native-certs to read.
 
 use anyhow::Result;
 use tokio::sync::mpsc;
@@ -105,8 +107,12 @@ mod tung {
 
     pub async fn connect(url: &str) -> Result<(WsSender, WsReceiver)> {
         crate::install_crypto_provider();
+        #[cfg(not(target_os = "ios"))]
+        let open = tokio_tungstenite::connect_async_with_config(url, None, true);
+        #[cfg(target_os = "ios")]
+        let open = tokio_tungstenite::connect_async_tls_with_config(url, None, true, Some(ios_tls()?));
         let (stream, _resp) =
-            tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_with_config(url, None, true))
+            tokio::time::timeout(Duration::from_secs(10), open)
                 .await
                 .map_err(|_| anyhow::anyhow!("timed out connecting to {}", host_of(url)))??;
         let (mut write, mut read) = stream.split();
@@ -162,6 +168,15 @@ mod tung {
 
     fn host_of(url: &str) -> &str {
         url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
+    }
+
+    /// TLS checked by iOS itself (Security framework), with the certificates
+    /// it trusts, including ones a configuration profile installed.
+    #[cfg(target_os = "ios")]
+    fn ios_tls() -> Result<tokio_tungstenite::Connector> {
+        use rustls_platform_verifier::ConfigVerifierExt;
+        let config = rustls::ClientConfig::with_platform_verifier()?;
+        Ok(tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(config)))
     }
 }
 

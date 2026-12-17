@@ -1,0 +1,674 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00DD5635A42836C669031C0A /* TestHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3A21D799EA991CEDBD17DCA /* TestHooks.swift */; };
+		03C1AB203E1146F77C4A66C6 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 763521403659F67602C7D377 /* HomeView.swift */; };
+		1AAB50FF9A5D65E98A13A474 /* GlideApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B80AB7B2F869932079DD4B24 /* GlideApp.swift */; };
+		26798B2C5E5CE27A4A81FF67 /* GlideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFF058F61F15F74E6CF428B /* GlideTests.swift */; };
+		2B3528377F10B20486D720D7 /* SessionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC89FDB4293CAA91B5E179B9 /* SessionOverlay.swift */; };
+		3A0558EB7B541D0E3F1ADCF0 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA53274F4BF2C31356A4595C /* VideoDecoder.swift */; };
+		3FA410E026195AE4C9F2BA00 /* AudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18791D97700BD7EF7BE3BF6E /* AudioPlayer.swift */; };
+		4C11D54ED5E09E5518793A57 /* PCEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37D328247DBBBD6165D97812 /* PCEditor.swift */; };
+		5E03A8B9A98CF393CB46740C /* KeyInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63858B0AD5EEF778FDB42719 /* KeyInput.swift */; };
+		5E0936AD52539A177CBEDBAD /* Keyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FA8914DF3D3E557C10FBED0 /* Keyboard.swift */; };
+		634EF0A7507BEE8EDE2B5F3E /* Viewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56AAC55F4D496E03D6782591 /* Viewport.swift */; };
+		66A72581024DE968C1B63C3D /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8834B36DD7BAFB1B15F45A64 /* Models.swift */; };
+		8A01F45C881369BBC717741D /* ControlButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 629D4050832207276BCBC9D5 /* ControlButton.swift */; };
+		8ECD82774FDAC36565389804 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39362D8DAC4E454DA2308903 /* Renderer.swift */; };
+		918FBB6509DF9AE8991CE415 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9E03E91C5D910B5586ADC22C /* Assets.xcassets */; };
+		91CBE90453C82CB31F254C98 /* SessionViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 908E4EFF15D1B1CA6565F2B7 /* SessionViewController.swift */; };
+		961295360DA49099E606D6F0 /* Clipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CED26400124373392A52DE1 /* Clipboard.swift */; };
+		AADCF37DA0E3208B5E915E31 /* RemoteSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1219851380C73ED30A5F2DE /* RemoteSession.swift */; };
+		C15C46BE21E12F194E12F5A4 /* TouchInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC76BFC3BDC0C75E6C2DBCE2 /* TouchInput.swift */; };
+		D5FBBC526B3F15C0D0010D00 /* SessionInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39851D8039DDD315EF5C1C57 /* SessionInput.swift */; };
+		E09ED4297FD113761DABC50E /* GlideUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 835513995F1F2B3CECE46350 /* GlideUITests.swift */; };
+		E48930996DF70C3FA96202DD /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 288C8A7E3B53469CC2C99643 /* SettingsView.swift */; };
+		ECB2D2D49644708105068AA6 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAADF122D1ECA5A5EDF13D4 /* SessionView.swift */; };
+		ED5E1A1BAE9AB9D1117A9EA5 /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 357E717024606478A39454D8 /* Store.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		33DEE9D252D43AA60823CBE1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4BB5F2C2C44CBD0DFDEE1773 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EF343A1986487C2FCB714B15;
+			remoteInfo = Glide;
+		};
+		DCAF244CA01BBACEA132F872 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4BB5F2C2C44CBD0DFDEE1773 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EF343A1986487C2FCB714B15;
+			remoteInfo = Glide;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		099DF5A0367CC2D70DCF8964 /* GlideTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = GlideTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		18791D97700BD7EF7BE3BF6E /* AudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayer.swift; sourceTree = "<group>"; };
+		288C8A7E3B53469CC2C99643 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		357E717024606478A39454D8 /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store.swift; sourceTree = "<group>"; };
+		37D328247DBBBD6165D97812 /* PCEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCEditor.swift; sourceTree = "<group>"; };
+		39362D8DAC4E454DA2308903 /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
+		39851D8039DDD315EF5C1C57 /* SessionInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionInput.swift; sourceTree = "<group>"; };
+		3FA8914DF3D3E557C10FBED0 /* Keyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard.swift; sourceTree = "<group>"; };
+		56AAC55F4D496E03D6782591 /* Viewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Viewport.swift; sourceTree = "<group>"; };
+		5CFF058F61F15F74E6CF428B /* GlideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlideTests.swift; sourceTree = "<group>"; };
+		629D4050832207276BCBC9D5 /* ControlButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlButton.swift; sourceTree = "<group>"; };
+		63858B0AD5EEF778FDB42719 /* KeyInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyInput.swift; sourceTree = "<group>"; };
+		6A53027C5611FDFD4DE9403C /* Glide.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Glide.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		763521403659F67602C7D377 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		835513995F1F2B3CECE46350 /* GlideUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlideUITests.swift; sourceTree = "<group>"; };
+		8834B36DD7BAFB1B15F45A64 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		908E4EFF15D1B1CA6565F2B7 /* SessionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionViewController.swift; sourceTree = "<group>"; };
+		9CED26400124373392A52DE1 /* Clipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Clipboard.swift; sourceTree = "<group>"; };
+		9E03E91C5D910B5586ADC22C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A3A21D799EA991CEDBD17DCA /* TestHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestHooks.swift; sourceTree = "<group>"; };
+		A9345291FCB407314D6A8C0C /* GlideUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = GlideUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B80AB7B2F869932079DD4B24 /* GlideApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlideApp.swift; sourceTree = "<group>"; };
+		BAD7ACA79EF754379FA8E974 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		CC89FDB4293CAA91B5E179B9 /* SessionOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionOverlay.swift; sourceTree = "<group>"; };
+		D1219851380C73ED30A5F2DE /* RemoteSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSession.swift; sourceTree = "<group>"; };
+		DCAADF122D1ECA5A5EDF13D4 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
+		EA53274F4BF2C31356A4595C /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
+		FC76BFC3BDC0C75E6C2DBCE2 /* TouchInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchInput.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		22CAF1FEC03C299457103AEE /* Glide */ = {
+			isa = PBXGroup;
+			children = (
+				D0A654551E6AEA8B49AB8452 /* App */,
+				2E0C0F91B8AF6DACED55088C /* Core */,
+				C2BCCD0266D74188513FD568 /* Resources */,
+				A0205A6BB7F5A1F46590E670 /* Session */,
+				2CF939444C11E67C5821E8E7 /* UI */,
+			);
+			path = Glide;
+			sourceTree = "<group>";
+		};
+		2CF939444C11E67C5821E8E7 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				763521403659F67602C7D377 /* HomeView.swift */,
+				37D328247DBBBD6165D97812 /* PCEditor.swift */,
+				288C8A7E3B53469CC2C99643 /* SettingsView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		2E0C0F91B8AF6DACED55088C /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				8834B36DD7BAFB1B15F45A64 /* Models.swift */,
+				D1219851380C73ED30A5F2DE /* RemoteSession.swift */,
+				357E717024606478A39454D8 /* Store.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		4F302CA48D52E7545B7DE285 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				6A53027C5611FDFD4DE9403C /* Glide.app */,
+				099DF5A0367CC2D70DCF8964 /* GlideTests.xctest */,
+				A9345291FCB407314D6A8C0C /* GlideUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		6BC86C76D84E948FBF40EBB1 /* GlideUITests */ = {
+			isa = PBXGroup;
+			children = (
+				835513995F1F2B3CECE46350 /* GlideUITests.swift */,
+			);
+			path = GlideUITests;
+			sourceTree = "<group>";
+		};
+		842ABF61ED652E81D74BC993 /* GlideTests */ = {
+			isa = PBXGroup;
+			children = (
+				5CFF058F61F15F74E6CF428B /* GlideTests.swift */,
+			);
+			path = GlideTests;
+			sourceTree = "<group>";
+		};
+		8D4CEB40CE146DE3C4F0AB73 = {
+			isa = PBXGroup;
+			children = (
+				22CAF1FEC03C299457103AEE /* Glide */,
+				842ABF61ED652E81D74BC993 /* GlideTests */,
+				6BC86C76D84E948FBF40EBB1 /* GlideUITests */,
+				4F302CA48D52E7545B7DE285 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A0205A6BB7F5A1F46590E670 /* Session */ = {
+			isa = PBXGroup;
+			children = (
+				18791D97700BD7EF7BE3BF6E /* AudioPlayer.swift */,
+				9CED26400124373392A52DE1 /* Clipboard.swift */,
+				629D4050832207276BCBC9D5 /* ControlButton.swift */,
+				3FA8914DF3D3E557C10FBED0 /* Keyboard.swift */,
+				63858B0AD5EEF778FDB42719 /* KeyInput.swift */,
+				39362D8DAC4E454DA2308903 /* Renderer.swift */,
+				39851D8039DDD315EF5C1C57 /* SessionInput.swift */,
+				CC89FDB4293CAA91B5E179B9 /* SessionOverlay.swift */,
+				DCAADF122D1ECA5A5EDF13D4 /* SessionView.swift */,
+				908E4EFF15D1B1CA6565F2B7 /* SessionViewController.swift */,
+				FC76BFC3BDC0C75E6C2DBCE2 /* TouchInput.swift */,
+				EA53274F4BF2C31356A4595C /* VideoDecoder.swift */,
+				56AAC55F4D496E03D6782591 /* Viewport.swift */,
+			);
+			path = Session;
+			sourceTree = "<group>";
+		};
+		C2BCCD0266D74188513FD568 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				9E03E91C5D910B5586ADC22C /* Assets.xcassets */,
+				BAD7ACA79EF754379FA8E974 /* Info.plist */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		D0A654551E6AEA8B49AB8452 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				B80AB7B2F869932079DD4B24 /* GlideApp.swift */,
+				A3A21D799EA991CEDBD17DCA /* TestHooks.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		45BB1F48F439B70BBE428088 /* GlideUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 91AA5A8786FEC601DE8D6E9F /* Build configuration list for PBXNativeTarget "GlideUITests" */;
+			buildPhases = (
+				2DC5E6508280F3B8EA2C3C23 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				8AD29FCD2C7DF6C92C693606 /* PBXTargetDependency */,
+			);
+			name = GlideUITests;
+			packageProductDependencies = (
+			);
+			productName = GlideUITests;
+			productReference = A9345291FCB407314D6A8C0C /* GlideUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		6988F4D395956F7AFD5B10E8 /* GlideTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 89686F569D186812F8892F04 /* Build configuration list for PBXNativeTarget "GlideTests" */;
+			buildPhases = (
+				E2E38D867499823E41127934 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				99805AC0220E8F7A9638255B /* PBXTargetDependency */,
+			);
+			name = GlideTests;
+			packageProductDependencies = (
+			);
+			productName = GlideTests;
+			productReference = 099DF5A0367CC2D70DCF8964 /* GlideTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		EF343A1986487C2FCB714B15 /* Glide */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EABC898844D9EDB6F9750BD2 /* Build configuration list for PBXNativeTarget "Glide" */;
+			buildPhases = (
+				F725A473099A52E60A429F79 /* Build Rust core */,
+				C79BA2604774C560F3A19079 /* Sources */,
+				5DF6018F987C3A0EBFBA115A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Glide;
+			packageProductDependencies = (
+			);
+			productName = Glide;
+			productReference = 6A53027C5611FDFD4DE9403C /* Glide.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4BB5F2C2C44CBD0DFDEE1773 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					45BB1F48F439B70BBE428088 = {
+						TestTargetID = EF343A1986487C2FCB714B15;
+					};
+					EF343A1986487C2FCB714B15 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 5063D8879AE60C0A35A8971D /* Build configuration list for PBXProject "GlideMobile" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 8D4CEB40CE146DE3C4F0AB73;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 4F302CA48D52E7545B7DE285 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EF343A1986487C2FCB714B15 /* Glide */,
+				6988F4D395956F7AFD5B10E8 /* GlideTests */,
+				45BB1F48F439B70BBE428088 /* GlideUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5DF6018F987C3A0EBFBA115A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				918FBB6509DF9AE8991CE415 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		F725A473099A52E60A429F79 /* Build Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust core";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\n# Xcode points SDKROOT at the iOS SDK, but cargo's build scripts run on this Mac.\nunset SDKROOT\ncase \"$PLATFORM_NAME\" in\n  iphonesimulator) TARGET=aarch64-apple-ios-sim ;;\n  *) TARGET=aarch64-apple-ios ;;\nesac\ncd \"$SRCROOT/..\"\ncargo build --release -p glide-client --target \"$TARGET\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2DC5E6508280F3B8EA2C3C23 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E09ED4297FD113761DABC50E /* GlideUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C79BA2604774C560F3A19079 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3FA410E026195AE4C9F2BA00 /* AudioPlayer.swift in Sources */,
+				961295360DA49099E606D6F0 /* Clipboard.swift in Sources */,
+				8A01F45C881369BBC717741D /* ControlButton.swift in Sources */,
+				1AAB50FF9A5D65E98A13A474 /* GlideApp.swift in Sources */,
+				03C1AB203E1146F77C4A66C6 /* HomeView.swift in Sources */,
+				5E03A8B9A98CF393CB46740C /* KeyInput.swift in Sources */,
+				5E0936AD52539A177CBEDBAD /* Keyboard.swift in Sources */,
+				66A72581024DE968C1B63C3D /* Models.swift in Sources */,
+				4C11D54ED5E09E5518793A57 /* PCEditor.swift in Sources */,
+				AADCF37DA0E3208B5E915E31 /* RemoteSession.swift in Sources */,
+				8ECD82774FDAC36565389804 /* Renderer.swift in Sources */,
+				D5FBBC526B3F15C0D0010D00 /* SessionInput.swift in Sources */,
+				2B3528377F10B20486D720D7 /* SessionOverlay.swift in Sources */,
+				ECB2D2D49644708105068AA6 /* SessionView.swift in Sources */,
+				91CBE90453C82CB31F254C98 /* SessionViewController.swift in Sources */,
+				E48930996DF70C3FA96202DD /* SettingsView.swift in Sources */,
+				ED5E1A1BAE9AB9D1117A9EA5 /* Store.swift in Sources */,
+				00DD5635A42836C669031C0A /* TestHooks.swift in Sources */,
+				C15C46BE21E12F194E12F5A4 /* TouchInput.swift in Sources */,
+				3A0558EB7B541D0E3F1ADCF0 /* VideoDecoder.swift in Sources */,
+				634EF0A7507BEE8EDE2B5F3E /* Viewport.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E2E38D867499823E41127934 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				26798B2C5E5CE27A4A81FF67 /* GlideTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		8AD29FCD2C7DF6C92C693606 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EF343A1986487C2FCB714B15 /* Glide */;
+			targetProxy = 33DEE9D252D43AA60823CBE1 /* PBXContainerItemProxy */;
+		};
+		99805AC0220E8F7A9638255B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EF343A1986487C2FCB714B15 /* Glide */;
+			targetProxy = DCAF244CA01BBACEA132F872 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		228B42C7F972FA07744409C6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 10303;
+				GENERATE_INFOPLIST_FILE = NO;
+				GLIDE_RELAY_URL = "https://relay.invalid";
+				INFOPLIST_FILE = Glide/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
+				MARKETING_VERSION = 1.3.3;
+				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.ios;
+				PRODUCT_NAME = Glide;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/GlideBridge";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		22C431F86C4C236C300B03D7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.ios.tests;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/GlideBridge";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Glide.app/Glide";
+			};
+			name = Debug;
+		};
+		43ADEFFFC39D6E1481E6D658 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 10303;
+				GENERATE_INFOPLIST_FILE = NO;
+				GLIDE_RELAY_URL = "https://relay.invalid";
+				INFOPLIST_FILE = Glide/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
+				MARKETING_VERSION = 1.3.3;
+				OTHER_LDFLAGS = "-lglide_client -framework Security -framework CoreFoundation -liconv";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.ios;
+				PRODUCT_NAME = Glide;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/GlideBridge";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		57D1FA225FD6FB89DC03CD69 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Glide;
+			};
+			name = Debug;
+		};
+		67F3555807DB46D77FB43188 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		6C4251D0F9A319666E0AE3BE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Glide;
+			};
+			name = Release;
+		};
+		B61CCB4DBDA3D5CE2A0B784E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.medpar.glide.ios.tests;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/GlideBridge";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Glide.app/Glide";
+			};
+			name = Release;
+		};
+		CC1F5C2EFFD150B5CFE81C32 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5063D8879AE60C0A35A8971D /* Build configuration list for PBXProject "GlideMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				67F3555807DB46D77FB43188 /* Debug */,
+				CC1F5C2EFFD150B5CFE81C32 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		89686F569D186812F8892F04 /* Build configuration list for PBXNativeTarget "GlideTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				22C431F86C4C236C300B03D7 /* Debug */,
+				B61CCB4DBDA3D5CE2A0B784E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		91AA5A8786FEC601DE8D6E9F /* Build configuration list for PBXNativeTarget "GlideUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				57D1FA225FD6FB89DC03CD69 /* Debug */,
+				6C4251D0F9A319666E0AE3BE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EABC898844D9EDB6F9750BD2 /* Build configuration list for PBXNativeTarget "Glide" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				43ADEFFFC39D6E1481E6D658 /* Debug */,
+				228B42C7F972FA07744409C6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 4BB5F2C2C44CBD0DFDEE1773 /* Project object */;
+}
