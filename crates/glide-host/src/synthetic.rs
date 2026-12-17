@@ -18,7 +18,8 @@ impl Backend for SyntheticBackend {
         HostInfo {
             name: crate::server::host_name(),
             user: std::env::var("USER").unwrap_or_default(),
-            os: "Synthetic test host".into(),
+            // GLIDE_SYNTHETIC_OS ("macOS 15.2"…) passes it off as another system, for clients' tests.
+            os: std::env::var("GLIDE_SYNTHETIC_OS").unwrap_or_else(|_| "Synthetic test host".into()),
             version: VERSION.into(),
             displays: DISPLAYS
                 .iter()

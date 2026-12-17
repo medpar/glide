@@ -34,6 +34,8 @@ struct PC: Codable, Identifiable, Hashable {
     var folders: [SharedFolder] = []
     /// Network adapters that can wake the PC, as it last reported them.
     var wake: [WakeAdapter] = []
+    /// The system it reported on the last connection ("Windows 11 Pro 24H2", "macOS 15.2"…).
+    var hostOS = ""
     /// Format of the saved settings; older files get the current defaults.
     var settingsVersion = PC.currentSettings
 
@@ -44,6 +46,11 @@ struct PC: Codable, Identifiable, Hashable {
         if !hostName.isEmpty { return hostName }
         return PC.format(hostID)
     }
+
+    var platform: HostPlatform { HostPlatform(os: hostOS) }
+
+    /// Its symbol before there's a picture of its screen.
+    var symbol: String { platform == .mac ? "desktopcomputer" : "pc" }
 
     static func digits(_ s: String) -> String { s.filter(\.isNumber) }
 
@@ -62,7 +69,7 @@ struct PC: Codable, Identifiable, Hashable {
 extension PC {
     private enum CodingKeys: String, CodingKey {
         case id, hostID, friendlyName, hostName, favorite, pinnedKey, lastConnected, startFullScreen, resolution, clipboard, sound, reconnect, swapMouseButtons, display, settingsVersion
-        case redirectCameras, redirectMicrophone, useAllMonitors, redirectFolders, folders, wake
+        case redirectCameras, redirectMicrophone, useAllMonitors, redirectFolders, folders, wake, hostOS
     }
 
     /// Missing or unknown values fall back to defaults, so a saved list
@@ -89,6 +96,7 @@ extension PC {
         redirectFolders = (try? c.decode(Bool.self, forKey: .redirectFolders)) ?? false
         folders = (try? c.decode([SharedFolder].self, forKey: .folders)) ?? []
         wake = (try? c.decode([WakeAdapter].self, forKey: .wake)) ?? []
+        hostOS = (try? c.decode(String.self, forKey: .hostOS)) ?? ""
         let version = (try? c.decode(Int.self, forKey: .settingsVersion)) ?? 0
         // Before version 1 "keep" was only the default, never a choice.
         resolution = version >= 1 ? ((try? c.decode(ResolutionMode.self, forKey: .resolution)) ?? .matchMac) : .matchMac

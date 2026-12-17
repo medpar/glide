@@ -40,23 +40,6 @@ enum Secrets {
 
 // MARK: - Preferences
 
-enum KeyboardMode: String, CaseIterable, Identifiable {
-    case mac, pc
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .mac: "Mac shortcuts"
-        case .pc: "PC keyboard"
-        }
-    }
-    var detail: String {
-        switch self {
-        case .mac: "⌘C, ⌘V and other Mac shortcuts work on the PC. ⌘ on its own opens Start."
-        case .pc: "Keys are sent as they are. ⌘ is the Windows key and ⌥ is Alt."
-        }
-    }
-}
-
 enum Prefs {
     static let d = UserDefaults.standard
 

@@ -1,6 +1,23 @@
 import AppKit
 import Carbon.HIToolbox
 
+enum KeyboardMode: String, CaseIterable, Identifiable {
+    case mac, pc
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .mac: "Mac shortcuts"
+        case .pc: "PC keyboard"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .mac: "⌘C, ⌘V and other Mac shortcuts work on the PC. ⌘ on its own opens Start."
+        case .pc: "Keys are sent as they are. ⌘ is the Windows key and ⌥ is Alt."
+        }
+    }
+}
+
 /// Turns Mac key events into PC scancodes (and text), including the
 /// Mac-shortcut translation (⌘C → Ctrl+C, ⌘ alone → Windows key, ⌘ arrows →
 /// Windows key + arrows, which snap windows).
@@ -16,6 +33,10 @@ final class KeyboardMapper {
     private static let win: UInt16 = 0x15B
 
     var mode: KeyboardMode = .mac
+    /// A Mac takes keys as they are, whatever the mode: ⌘ goes as the PC's
+    /// Windows key, which a Mac host turns back into ⌘, and ⌥ as Alt.
+    var platform: HostPlatform = .other
+    private var passThrough: Bool { mode == .pc || platform == .mac }
     private let isISO = KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardISO
 
     /// Physical keys we reported as down, to release them on focus loss.
@@ -58,7 +79,7 @@ final class KeyboardMapper {
             return out // handled through lock-key sync
         case kVK_Command, kVK_RightCommand:
             let isDown = flags.contains(.command)
-            if mode == .pc {
+            if passThrough {
                 return out + press(scancode(for: code)!, raw & (code == UInt16(kVK_Command) ? 0x08 : 0x10) != 0)
             }
             if isDown && !cmdHeld {
@@ -80,7 +101,7 @@ final class KeyboardMapper {
             return out
         case kVK_Option, kVK_RightOption:
             let isDown = flags.contains(.option)
-            if mode == .pc {
+            if passThrough {
                 return out + press(scancode(for: code)!, raw & (code == UInt16(kVK_Option) ? 0x20 : 0x40) != 0)
             }
             if cmdHeld { cmdUsed = true }
@@ -121,11 +142,11 @@ final class KeyboardMapper {
         let code = Int(e.keyCode)
         let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         // ⌃⌥⌦ (or fn⌃⌥⌫) is Ctrl+Alt+Del.
-        if flags.contains(.control) && flags.contains(.option) && (code == kVK_ForwardDelete || code == kVK_Delete) {
+        if platform.hasWindowsFeatures && flags.contains(.control) && flags.contains(.option) && (code == kVK_ForwardDelete || code == kVK_Delete) {
             return [.sas]
         }
         guard let sc = scancode(for: e.keyCode) else { return [] }
-        if mode == .pc { return press(sc, true) }
+        if passThrough { return press(sc, true) }
 
         var out: [Output] = []
         if cmdHeld {
@@ -177,7 +198,7 @@ final class KeyboardMapper {
     func keyUp(_ e: NSEvent) -> [Output] {
         let out = catchUp(e.modifierFlags)
         guard let sc = scancode(for: e.keyCode) else { return out }
-        if mode == .mac, optHeld, KeyboardMapper.optSpecial[Int(e.keyCode)] != nil { return out }
+        if !passThrough, optHeld, KeyboardMapper.optSpecial[Int(e.keyCode)] != nil { return out }
         guard down.contains(sc) else { return out }
         return out + press(sc, false)
     }
@@ -185,7 +206,7 @@ final class KeyboardMapper {
     /// A mouse button pressed on the PC: ⌘-click is Ctrl-click.
     func mouseDown(_ flags: NSEvent.ModifierFlags) -> [Output] {
         var out = catchUp(flags)
-        guard mode == .mac, cmdHeld else { return out }
+        guard !passThrough, cmdHeld else { return out }
         cmdUsed = true
         if winForCmd {
             out += press(KeyboardMapper.win, false)
@@ -226,7 +247,7 @@ final class KeyboardMapper {
             out += release(ctrlForCmd ? [0x11D] : [KeyboardMapper.ctrl, 0x11D])
         }
         if gone(.option, kVK_Option, kVK_RightOption) {
-            if mode == .pc {
+            if passThrough {
                 out += release([KeyboardMapper.alt, 0x138])
             } else if optHeld {
                 optHeld = false
@@ -235,7 +256,7 @@ final class KeyboardMapper {
             }
         }
         if gone(.command, kVK_Command, kVK_RightCommand) {
-            if mode == .pc {
+            if passThrough {
                 out += release([KeyboardMapper.win, 0x15C])
             } else if cmdHeld {
                 cmdHeld = false

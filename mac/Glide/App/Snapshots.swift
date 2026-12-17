@@ -31,7 +31,8 @@ enum Snapshots {
         // same view in a window of our own so the design can still be seen.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             let shown = NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }
-            print("sample windows: \(shown.map { "\($0.title) \(Int($0.frame.width))x\(Int($0.frame.height))" })")
+            // With window numbers, for `screencapture -l` of one window.
+            print("sample windows: \(shown.map { "\($0.title) \(Int($0.frame.width))x\(Int($0.frame.height)) #\($0.windowNumber)" })")
             fflush(stdout)
             guard !shown.contains(where: { $0.frame.width >= 600 }) else { return }
             let controller = NSHostingController(rootView: HomeView().frame(minWidth: 640, minHeight: 400))
@@ -100,6 +101,19 @@ enum Snapshots {
             shoot(SettingsView(updater: nil), size: CGSize(width: 520, height: 400), look: look, name: "settings-\(name)", dir: dir)
             shoot(KeyboardSettings(accessibility: false), size: CGSize(width: 520, height: 520), look: look, name: "settings-keyboard-\(name)", dir: dir)
             shoot(ConnectionInfoView(stats: sampleStats(), pcName: "Work laptop"), size: CGSize(width: 340, height: 440), look: look, name: "info-\(name)", dir: dir)
+            for (state, model) in sampleSharing() {
+                shoot(SharingSettings(model: model), size: CGSize(width: 520, height: 560), look: look, name: "sharing-\(state)-\(name)", dir: dir)
+            }
+            shoot(PasswordSheet(isNew: true) { _, _ in }, size: CGSize(width: 400, height: 200), look: look, name: "sharing-password-\(name)", dir: dir)
+        }
+        // A Mac among the PCs: its symbol, and Edit without "Windows sign-in".
+        var mac = PC(hostID: "318274650", friendlyName: "Studio Mac", hostName: "Studio", lastConnected: Date().addingTimeInterval(-7200))
+        mac.hostOS = "macOS 15.2"
+        let pcs = PCStore.shared.pcs
+        PCStore.shared.useSampleData(pcs.filter { !$0.favorite } + [mac], online: [mac.hostID: true], thumbnails: [:])
+        for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            shoot(HomeView(), size: CGSize(width: 980, height: 640), look: look, name: "home-mac-\(name)", dir: dir)
+            shoot(PCEditor(pc: mac, isNew: false), size: CGSize(width: 500, height: 330), look: look, name: "editor-mac-\(name)", dir: dir)
         }
         let states: [(String, SessionOverlayModel.Phase, Bool)] = [
             ("connecting", .connecting("Securing the connection…"), false),
@@ -114,6 +128,25 @@ enum Snapshots {
             shoot(ZStack { Color.gray; SessionOverlay(model: m) }, size: CGSize(width: 900, height: 560), look: .darkAqua, name: "session-\(name)", dir: dir, titled: false)
         }
         exit(0)
+    }
+
+    /// Settings › Sharing as it looks off, waiting for approval, and on.
+    private static func sampleSharing() -> [(String, SharingModel)] {
+        let now = UInt64(Date().timeIntervalSince1970)
+        let devices = [SharingStatus.Device(key: "k1", name: "Work MacBook", last_seen: now - 3600 * 3),
+                       SharingStatus.Device(key: "k2", name: "Mac mini", last_seen: now - 86400 * 4)]
+        let ready = SharingStatus(id: "318 274 650", online: true, has_password: true, allow_new_devices: false, devices: devices,
+                                  permissions: .init(screen_recording: false, accessibility: true))
+        let connected = SharingStatus(id: "318 274 650", online: true, session: .init(name: "Work MacBook"), has_password: true,
+                                      allow_new_devices: true, devices: devices, permissions: .init(screen_recording: true, accessibility: true))
+        let fresh = SharingStatus(id: "318 274 650", online: true, has_password: false, allow_new_devices: true, devices: [])
+        return [
+            ("off", SharingModel(registration: .off, status: nil)),
+            ("approval", SharingModel(registration: .needsApproval, status: nil)),
+            ("new", SharingModel(registration: .on, status: fresh)),
+            ("ready", SharingModel(registration: .on, status: ready)),
+            ("connected", SharingModel(registration: .on, status: connected)),
+        ]
     }
 
     private static func sampleStats() -> SessionStatsModel {
