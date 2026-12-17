@@ -12,7 +12,19 @@ name: linux-client
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "linux/**", "scripts/package-linux.sh", "server/src/**", "Cargo.*", ".github/workflows/linux-client.yml"]
+    paths:
+      - "crates/**"
+      - "!crates/glide-host/src/win/**"
+      - "!crates/glide-host/driver/**"
+      - "!crates/glide-camera/**"
+      - "!crates/glide-native/**"
+      - "!crates/glide-winsetup/**"
+      - "!crates/glide-host/src/mac/**"
+      - "linux/**"
+      - "scripts/package-linux.sh"
+      - "server/src/**"
+      - "Cargo.*"
+      - ".github/workflows/linux-client.yml"
   workflow_dispatch:
 
 permissions:

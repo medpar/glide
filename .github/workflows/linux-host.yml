@@ -7,7 +7,19 @@ name: linux-host
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "server/src/**", "Cargo.*", "linux/**", ".github/workflows/linux-host.yml"]
+    paths:
+      - "crates/**"
+      - "!crates/glide-host/src/win/**"
+      - "!crates/glide-host/driver/**"
+      - "!crates/glide-camera/**"
+      - "!crates/glide-native/**"
+      - "!crates/glide-winsetup/**"
+      - "!crates/glide-host/src/mac/**"
+      - "!crates/glide-linux/**"
+      - "server/src/**"
+      - "Cargo.*"
+      - "linux/**"
+      - ".github/workflows/linux-host.yml"
   workflow_dispatch:
 
 permissions:

@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       ssh:
-        description: "Also test ssh through the app (about 2 more minutes)"
+        description: "Also test ssh through the app (about 4 more minutes)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read

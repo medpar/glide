@@ -3,7 +3,16 @@ name: windows
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "server/src/**", "Cargo.*", ".github/workflows/windows.yml"]
+    paths:
+      - "crates/**"
+      - "!crates/glide-host/src/linux/**"
+      - "!crates/glide-host/src/mac/**"
+      - "!crates/glide-linux/**"
+      - "!crates/glide-native/**"
+      - "!crates/glide-winsetup/**"
+      - "server/src/**"
+      - "Cargo.*"
+      - ".github/workflows/windows.yml"
   workflow_dispatch:
 
 permissions:

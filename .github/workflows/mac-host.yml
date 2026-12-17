@@ -7,7 +7,16 @@ name: mac-host
 on:
   push:
     branches: [main]
-    paths: ["crates/glide-core/**", "crates/glide-host/**", "crates/glide-client/**", "server/src/**", "Cargo.*", ".github/workflows/mac-host.yml"]
+    paths:
+      - "crates/glide-core/**"
+      - "crates/glide-host/**"
+      - "!crates/glide-host/src/win/**"
+      - "!crates/glide-host/src/linux/**"
+      - "!crates/glide-host/driver/**"
+      - "crates/glide-client/**"
+      - "server/src/**"
+      - "Cargo.*"
+      - ".github/workflows/mac-host.yml"
   workflow_dispatch:
 
 permissions:
