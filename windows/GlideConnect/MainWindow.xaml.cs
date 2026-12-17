@@ -74,7 +74,7 @@ public sealed partial class MainWindow : Window
         SortByRecent.IsChecked = App.Store.Prefs.SortByRecent;
         tiles.Clear();
         Tiles.Items.Clear();
-        var list = Visible();
+        var list = Shown();
         foreach (var pc in list) Tiles.Items.Add(Tile(pc));
         var empty = list.Count == 0;
         Tiles.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
@@ -83,7 +83,8 @@ public sealed partial class MainWindow : Window
         UpdateStatuses();
     }
 
-    List<Pc> Visible()
+    /// <summary>The PCs on the page: Favorites or all, matching the search, sorted.</summary>
+    List<Pc> Shown()
     {
         IEnumerable<Pc> list = App.Store.Pcs;
         if (favorites) list = list.Where(p => p.Favorite);

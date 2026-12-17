@@ -8,7 +8,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
-using Windows.System;
 
 namespace GlideConnect;
 
@@ -359,7 +358,7 @@ public sealed partial class SessionWindow : Window
 
     void PasswordInput_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.Enter) return;
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
         SubmitPassword();
         e.Handled = true;
     }
