@@ -148,7 +148,7 @@ impl Desk for LinuxDesk {
 
     fn reveal(&self, paths: &[PathBuf]) {
         let uris: Vec<String> = paths.iter().map(|p| file_uri(p)).collect();
-        let shown = zbus::blocking::Connection::session().and_then(|c| {
+        let shown = super::mutter::session_bus().and_then(|c| {
             c.call_method(
                 Some("org.freedesktop.FileManager1"),
                 "/org/freedesktop/FileManager1",
