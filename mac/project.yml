@@ -13,8 +13,8 @@ settings:
     DEAD_CODE_STRIPPING: YES
     SWIFT_STRICT_CONCURRENCY: minimal
     # Glide and Glide Host always carry the same version.
-    MARKETING_VERSION: "1.3.3"
-    CURRENT_PROJECT_VERSION: "10303"
+    MARKETING_VERSION: "1.4.0"
+    CURRENT_PROJECT_VERSION: "10400"
     # Your relay (scripts/release.sh sets it): the update feed in Info.plist
     # and the Rust code's default both come from it.
     GLIDE_RELAY_URL: "https://relay.invalid"
