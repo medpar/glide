@@ -33,7 +33,7 @@ if [ -z "$TEAM" ]; then
   TEAM=$(defaults export com.apple.dt.Xcode - 2>/dev/null | python3 -I -c '
 import plistlib, sys
 try:
-    prefs = plistlib.load(sys.stdin.buffer)
+    prefs = plistlib.loads(sys.stdin.buffer.read())  # plistlib.load seeks, and stdin is a pipe
 except Exception:
     sys.exit()
 teams = {}
