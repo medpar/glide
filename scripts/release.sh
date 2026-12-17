@@ -141,7 +141,7 @@ done
 
 step "Publish"
 (cd server && npx wrangler deploy)
-for i in 1 2 3 4 5 6; do
+for i in $(seq 24); do  # up to 2 minutes: the edge can serve the old files for a while
   if curl -fsS "$RELAY/update/windows.json" | grep -q "\"$VERSION\"" &&
      curl -fsS "$RELAY/update/windows-client.json" | grep -q "\"$VERSION\"" &&
      curl -fsS "$RELAY/update/linux-x86_64.json" | grep -q "\"$VERSION\"" &&
@@ -149,7 +149,7 @@ for i in 1 2 3 4 5 6; do
      curl -fsS "$RELAY/update/appcast.xml" | grep -q "<sparkle:shortVersionString>$VERSION<"; then
     break
   fi
-  [ "$i" = 6 ] && { echo "published manifests don't show $VERSION yet" >&2; exit 1; }
+  [ "$i" = 24 ] && { echo "published manifests don't show $VERSION yet" >&2; exit 1; }
   sleep 5
 done
 
