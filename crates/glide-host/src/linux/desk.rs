@@ -7,7 +7,7 @@
 use super::clipboard::{FILE_TYPES, read_fd, serve};
 use super::mutter::{ClipSignal, Session};
 use crate::files::Desk;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -123,11 +123,21 @@ impl Desk for LinuxDesk {
 
     fn map_drive(&self, port: u16, label: &str) -> Result<String> {
         let url = format!("dav://127.0.0.1:{port}/");
-        let out = std::process::Command::new("gio").args(["mount", &url]).output().context("gio isn't installed")?;
-        if !out.status.success() {
-            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-        }
-        info!("the Mac's folders ({label}) are in Files");
+        // Mounting reads the folder, and the Mac's answers arrive through
+        // the loop that called us: waiting here would wait forever.
+        let child = std::process::Command::new("gio")
+            .args(["mount", &url])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("gio isn't installed")?;
+        let label = label.to_string();
+        std::thread::spawn(move || match child.wait_with_output() {
+            Ok(out) if out.status.success() => info!("the Mac's folders ({label}) are in Files"),
+            Ok(out) => warn!("can't show the Mac's folders: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => warn!("can't show the Mac's folders: {e}"),
+        });
         Ok(url)
     }
 

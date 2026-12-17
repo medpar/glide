@@ -57,8 +57,11 @@ const STATE_NULL: c_int = 1;
 const STATE_PLAYING: c_int = 4;
 const STATE_CHANGE_FAILURE: c_int = 0;
 const MAP_READ: c_int = 1;
-/// `GST_EVENT_CUSTOM_DOWNSTREAM`: number 160, downstream and serialized.
-const EVENT_CUSTOM_DOWNSTREAM: c_int = (160 << 8) | 2 | 4;
+/// `GST_EVENT_CUSTOM_UPSTREAM`: number 256, upstream. Sent to the encoder
+/// itself, a key unit request applies to the very next picture; one pushed
+/// down from appsrc waits behind the picture already on its way, and the
+/// viewer gets a frame it can't decode first.
+const EVENT_CUSTOM_UPSTREAM: c_int = (256 << 8) | 1;
 
 fn lib() -> Result<&'static Lib> {
     static LIB: OnceLock<Result<Lib, String>> = OnceLock::new();
@@ -241,9 +244,9 @@ impl Encoder {
             unsafe {
                 let st = (lib.structure_from_string)(s.as_ptr(), null_mut());
                 if !st.is_null() {
-                    let ev = (lib.event_new_custom)(EVENT_CUSTOM_DOWNSTREAM, st);
+                    let ev = (lib.event_new_custom)(EVENT_CUSTOM_UPSTREAM, st);
                     if !ev.is_null() {
-                        (lib.element_send_event)(self.src, ev);
+                        (lib.element_send_event)(self.enc, ev);
                     }
                 }
             }

@@ -200,7 +200,10 @@ jobs:
 
           def read(mime):
               v, fds = call(path, SESSION, "SelectionRead", GLib.Variant("(s)", (mime,)), "(h)")
-              with os.fdopen(fds.get(v.unpack()[0]), "rb") as f:
+              fd = fds.get(v.unpack()[0])
+              # Mutter's pipe is non-blocking: wait for the owner to write all of it.
+              os.set_blocking(fd, True)
+              with os.fdopen(fd, "rb") as f:
                   return f.read()
 
           def on_owner(mimes):
@@ -229,7 +232,9 @@ jobs:
                       call(path, SESSION, "SelectionWriteDone", GLib.Variant("(ub)", (serial, False)))
                       return
                   v, fds = call(path, SESSION, "SelectionWrite", GLib.Variant("(u)", (serial,)), "(h)")
-                  with os.fdopen(fds.get(v.unpack()[0]), "wb") as f:
+                  fd = fds.get(v.unpack()[0])
+                  os.set_blocking(fd, True)
+                  with os.fdopen(fd, "wb") as f:
                       f.write(data)
                   call(path, SESSION, "SelectionWriteDone", GLib.Variant("(ub)", (serial, True)))
               except Exception as e:
@@ -267,7 +272,7 @@ jobs:
           set +e
           out=$RUNNER_TEMP/out
           target/release/glide-cli --relay "$RELAY" --id "$ID" --password test-pw --state "$RUNNER_TEMP/cli" \
-            --seconds 12 --min-frames 2 --resolution 1920x1080 --probe 10 --expect-audio --save-frame "$out/main.bmp" > "$out/cli-main.log" 2>&1
+            --seconds 12 --min-frames 2 --resolution 1920x1080 --probe 10 --probe-click 0.5,0.5 --expect-audio --save-frame "$out/main.bmp" > "$out/cli-main.log" 2>&1
           code=$?
           cat "$out/cli-main.log"
           echo "--- clipboard helper"; cat "$out/clip-helper.log"
@@ -352,6 +357,7 @@ jobs:
           url=""
           for i in $(seq 30); do url=$(grep -o 'shared as dav://[^ ]*' "$out/cli-share.log" | cut -d' ' -f3); [ -n "$url" ] && break; sleep 1; done
           echo "shared folder: $url"
+          for i in $(seq 20); do gio mount -l | grep -qi dav && break; sleep 1; done
           gio mount -l | grep -i dav
           listing=$(gio list -h "$url" 2>&1; gio list -h "${url}Shared/" 2>&1)
           echo "$listing"
