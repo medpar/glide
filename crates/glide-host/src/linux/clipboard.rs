@@ -43,8 +43,9 @@ impl Clipboard {
         let (s2, offer2) = (Arc::downgrade(&session), offer.clone());
         session.enable_clipboard(move |news| match news {
             ClipSignal::OwnerChanged { ours: true, .. } => {}
+            // The offer stays: Mutter asks only the owner for it, and news of
+            // an earlier owner can arrive after it was set.
             ClipSignal::OwnerChanged { mime_types, ours: false } => {
-                offer2.lock().unwrap().clear();
                 let _ = news_tx.send(Msg::Changed(mime_types));
             }
             ClipSignal::Transfer { mime, serial } => {
