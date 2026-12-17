@@ -178,7 +178,7 @@ private struct AdvancedSettings: View {
     @State private var hevc = Prefs.preferHEVC
     @State private var direct = Prefs.allowDirect
     @State private var bitrate = Prefs.maxBitrateKbps
-    @State private var relay = Prefs.relay
+    @State private var relay = Prefs.hasRelay ? Prefs.relay : ""
 
     var body: some View {
         Form {
@@ -201,7 +201,7 @@ private struct AdvancedSettings: View {
             Section {
                 Toggle("Allow direct connections", isOn: $direct)
                     .onChange(of: direct) { _, v in Prefs.allowDirect = v }
-                TextField("Relay", text: $relay)
+                TextField("Relay", text: $relay, prompt: Text("https://glide-relay.example.workers.dev"))
                     .onSubmit { Prefs.relay = relay }
                     .onChange(of: relay) { _, v in Prefs.relay = v }
             } footer: {

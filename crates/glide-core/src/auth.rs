@@ -39,6 +39,8 @@ pub enum ConnectError {
     RelayUnreachable,
     #[error("{}", ENDED_AT_PC)]
     EndedAtPc,
+    #[error("Enter your relay's address in Glide's settings.")]
+    NoRelay,
 }
 
 /// Why a host ends a session when someone at the computer pressed Ctrl three

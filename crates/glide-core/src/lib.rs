@@ -77,6 +77,17 @@ pub const DEFAULT_RELAY: &str = match option_env!("GLIDE_RELAY_URL") {
     None => "https://relay.invalid",
 };
 
+/// Whether this build has a relay built in. Builds published on GitHub have
+/// none: whoever installs them enters their own relay in the settings.
+pub const BUILT_IN_RELAY: bool = option_env!("GLIDE_RELAY_URL").is_some();
+
+/// Whether `url` names a relay, rather than the placeholder a build without
+/// one starts with.
+pub fn is_relay(url: &str) -> bool {
+    let u = url.trim();
+    (u.starts_with("https://") || u.starts_with("http://")) && !u.contains("relay.invalid")
+}
+
 /// The relay to use when the settings name none: `DEFAULT_RELAY`, except on
 /// Linux, whose release binaries are built on GitHub's runners without the
 /// relay's URL (it stays out of public artifacts): there the release packs a

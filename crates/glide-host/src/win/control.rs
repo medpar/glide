@@ -52,6 +52,7 @@ pub fn status_json(host: &Host) -> Value {
         "auto_update": cfg.auto_update,
         "update": super::update::state(),
         "relay": cfg.relay,
+        "built_in_relay": glide_core::BUILT_IN_RELAY,
     })
 }
 

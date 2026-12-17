@@ -291,6 +291,7 @@ public sealed partial class SessionWindow : Window
         "relay_unreachable" => "No internet connection",
         "closed" => "The session ended",
         "ended_at_pc" => "Someone at the PC ended the session",
+        "no_relay" => "Choose a relay",
         _ => "The connection was lost",
     };
 
@@ -306,6 +307,7 @@ public sealed partial class SessionWindow : Window
         "relay_unreachable" => "Check this computer's internet connection and try again.",
         "closed" => string.IsNullOrEmpty(e.Message) ? "The PC ended the session." : e.Message,
         "ended_at_pc" => "Ctrl was pressed three times on the PC's own keyboard.",
+        "no_relay" => "Enter your relay's address in Settings.",
         _ => "Check the network on both computers and try again.",
     };
 

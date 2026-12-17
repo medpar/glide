@@ -228,7 +228,15 @@ impl SharingPage {
         let me = self.clone();
         glib::spawn_future_local(async move {
             match control(json!({"cmd": "status"})).await {
-                Ok(v) => me.show(Some(v)),
+                Ok(v) => {
+                    // A sharing service built without a relay listens on the one in Preferences.
+                    let relay = crate::app::get().store.borrow().settings.relay_or_default();
+                    if v["built_in_relay"].as_bool() == Some(false) && glide_core::is_relay(&relay) && v["relay"].as_str() != Some(relay.as_str()) {
+                        me.send(json!({"cmd": "set_relay", "url": relay}));
+                    } else {
+                        me.show(Some(v));
+                    }
+                }
                 Err(_) => {
                     let on = service_enabled().await;
                     if !on && me.starting_since.get() == 0 {
@@ -262,6 +270,8 @@ impl SharingPage {
             Some(s) => {
                 if let Some(p) = s["problem"].as_str().filter(|p| !p.is_empty()) {
                     p.to_string()
+                } else if s["built_in_relay"].as_bool() == Some(false) && !glide_core::is_relay(s["relay"].as_str().unwrap_or("")) {
+                    "Enter your relay's address in Advanced".into()
                 } else if let Some(name) = s["session"]["name"].as_str() {
                     format!("Connected to {name}")
                 } else if s["online"].as_bool() == Some(true) {

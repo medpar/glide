@@ -56,6 +56,8 @@ enum Prefs {
         get { relayOverride ?? d.string(forKey: "relay").flatMap { $0.isEmpty ? nil : $0 } ?? String(cString: glide_default_relay()) }
         set { d.set(newValue, forKey: "relay") }
     }
+    /// Whether there is a relay to connect through.
+    static var hasRelay: Bool { relay.hasPrefix("http") && !relay.contains("relay.invalid") }
     static var keyboardMode: KeyboardMode {
         get { KeyboardMode(rawValue: d.string(forKey: "keyboardMode") ?? "") ?? .mac }
         set { d.set(newValue.rawValue, forKey: "keyboardMode") }
