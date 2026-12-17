@@ -1,6 +1,8 @@
 //! The app inside GlideConnectSetup.exe: a zip appended to this program,
 //! then the zip's length (u64, little-endian) and a tag, as
-//! scripts/package-windows-client.sh packs it.
+//! scripts/package-windows-client.sh packs it. The zip stores its files
+//! uncompressed and is itself compressed with xz, which packs the app's
+//! many similar DLLs far smaller than a zip compressing each file alone.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::io::Read;
@@ -18,6 +20,18 @@ pub fn split(exe: &[u8]) -> Option<(&[u8], &[u8])> {
     let len = usize::try_from(u64::from_le_bytes(exe[n - 16..n - 8].try_into().ok()?)).ok()?;
     let start = (n - 16).checked_sub(len)?;
     Some((&exe[..start], &exe[start..n - 16]))
+}
+
+const XZ_MAGIC: &[u8] = b"\xFD7zXZ\x00";
+
+/// The zip from the payload: as it is, or out of its xz.
+pub fn unpack(payload: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+    if !payload.starts_with(XZ_MAGIC) {
+        return Ok(std::borrow::Cow::Borrowed(payload));
+    }
+    let mut out = Vec::with_capacity(payload.len() * 4);
+    lzma_rs::xz_decompress(&mut std::io::BufReader::new(payload), &mut out).map_err(|e| anyhow::anyhow!("damaged setup: {e:?}"))?;
+    Ok(std::borrow::Cow::Owned(out))
 }
 
 fn le16(b: &[u8], at: usize) -> Result<usize> {
@@ -159,6 +173,22 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("GlideConnect.exe")).unwrap(), b"MZ app");
         assert_eq!(std::fs::read(dir.join("Assets").join("Glide.png")).unwrap(), vec![7; 5000]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_xz_payload_unpacks() {
+        let app = zip(&[("GlideConnect.exe", b"MZ app app app app")]);
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut std::io::BufReader::new(&app[..]), &mut xz).unwrap();
+        assert!(xz.starts_with(XZ_MAGIC));
+        assert_eq!(&*unpack(&xz).unwrap(), &app[..]);
+        assert_eq!(&*unpack(&app).unwrap(), &app[..]);
+        let dir = temp("xz");
+        assert_eq!(extract(&unpack(&xz).unwrap(), &dir).unwrap(), 18);
+        std::fs::remove_dir_all(dir).unwrap();
+        let mut cut = xz.clone();
+        cut.truncate(xz.len() - 9);
+        assert!(unpack(&cut).is_err());
     }
 
     #[test]
