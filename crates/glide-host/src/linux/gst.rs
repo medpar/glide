@@ -14,7 +14,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 type Ptr = *mut c_void;
 
@@ -23,7 +23,6 @@ struct Lib {
     parse_launch: unsafe extern "C" fn(*const c_char, *mut Ptr) -> Ptr,
     bin_get_by_name: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     element_set_state: unsafe extern "C" fn(Ptr, c_int) -> c_int,
-    element_get_state: unsafe extern "C" fn(Ptr, *mut c_int, *mut c_int, u64) -> c_int,
     element_send_event: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
     element_factory_find: unsafe extern "C" fn(*const c_char) -> Ptr,
     object_unref: unsafe extern "C" fn(Ptr),
@@ -78,7 +77,6 @@ fn load() -> Result<Lib> {
             parse_launch: symbol(g, "gst_parse_launch")?,
             bin_get_by_name: symbol(g, "gst_bin_get_by_name")?,
             element_set_state: symbol(g, "gst_element_set_state")?,
-            element_get_state: symbol(g, "gst_element_get_state")?,
             element_send_event: symbol(g, "gst_element_send_event")?,
             element_factory_find: symbol(g, "gst_element_factory_find")?,
             object_unref: symbol(g, "gst_object_unref")?,
@@ -134,6 +132,8 @@ pub struct Encoder {
     enc: Ptr,
     element: String,
     kbps: u32,
+    /// Pictures that came out, for the first few lines of the log.
+    out: u32,
 }
 
 // SAFETY: GStreamer objects are thread-safe; one thread drives the encoder.
@@ -207,20 +207,19 @@ impl Encoder {
             unsafe { (lib.bin_get_by_name)(pipeline, n.as_ptr()) }
         };
         let (src, sink, enc) = (get("src"), get("sink"), get("enc"));
-        let mut e = Encoder { lib, pipeline, src, sink, enc, element: element.to_string(), kbps };
+        let mut e = Encoder { lib, pipeline, src, sink, enc, element: element.to_string(), kbps, out: 0 };
         if src.is_null() || sink.is_null() || enc.is_null() {
             bail!("pipeline without its elements");
         }
+        // A live pipeline finishes starting with its first picture, so
+        // that goes in at once rather than after waiting for the state.
         if unsafe { (lib.element_set_state)(pipeline, STATE_PLAYING) } == STATE_CHANGE_FAILURE {
             bail!("the pipeline doesn't start");
         }
-        let mut state = 0;
-        unsafe { (lib.element_get_state)(pipeline, &mut state, null_mut(), 2_000_000_000) };
         // The proof: a keyframe comes out of a black picture.
-        match e.encode(&Picture::new(w, h), true)? {
-            Some((_, true)) => Ok(e),
-            Some(_) => bail!("the first picture isn't a keyframe"),
-            None => bail!("no output"),
+        match e.push_pull(&Picture::new(w, h), true, Duration::from_secs(3))? {
+            (_, true) => Ok(e),
+            _ => bail!("the first picture isn't a keyframe"),
         }
     }
 
@@ -238,6 +237,20 @@ impl Encoder {
     }
 
     pub fn encode(&mut self, p: &Picture, key: bool) -> Result<Option<(Vec<u8>, bool)>> {
+        let t = std::time::Instant::now();
+        let (data, k) = self.push_pull(p, key, Duration::from_millis(250))?;
+        self.out += 1;
+        if self.out <= 3 {
+            info!("{}: picture {} is {} bytes{} after {} ms", self.element, self.out, data.len(), if k { ", a keyframe" } else { "" }, t.elapsed().as_millis());
+        }
+        if key && !k {
+            warn!("{}: asked for a keyframe, got another picture", self.element);
+        }
+        Ok(Some((data, k)))
+    }
+
+    /// One picture in, its H.264 out; never empty.
+    fn push_pull(&mut self, p: &Picture, key: bool, wait: Duration) -> Result<(Vec<u8>, bool)> {
         let lib = self.lib;
         if key {
             let s = CString::new("GstForceKeyUnit, all-headers=(boolean)true").unwrap();
@@ -265,7 +278,7 @@ impl Encoder {
             if r != 0 {
                 bail!("the encoder refused a picture ({r})");
             }
-            let sample = (lib.app_sink_try_pull_sample)(self.sink, Duration::from_millis(250).as_nanos() as u64);
+            let sample = (lib.app_sink_try_pull_sample)(self.sink, wait.as_nanos() as u64);
             if sample.is_null() {
                 bail!("the encoder gave nothing back");
             }
@@ -280,10 +293,10 @@ impl Encoder {
             };
             (lib.mini_object_unref)(sample);
             if data.is_empty() {
-                return Ok(None);
+                bail!("the encoder gave back an empty picture");
             }
             let k = has_idr(&data);
-            Ok(Some((data, k)))
+            Ok((data, k))
         }
     }
 }
