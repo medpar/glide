@@ -759,6 +759,7 @@ fn apply_scale(session: &Session, percent: u32) {
     let want = percent as f64 / 100.0;
     let scales = mutter::scales(bus, &m.connector);
     let Some(best) = scales.iter().copied().min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs())) else { return };
+    capture::ARROW_SCALE.store((best * 100.0).round() as u32, Ordering::Relaxed);
     if (m.scale - best).abs() < 0.01 {
         return;
     }

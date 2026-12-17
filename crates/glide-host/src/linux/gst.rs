@@ -9,7 +9,7 @@
 
 use super::encode::{Picture, has_idr};
 use super::pw::{open_library, symbol};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail, ensure};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
@@ -23,7 +23,8 @@ struct Lib {
     parse_launch: unsafe extern "C" fn(*const c_char, *mut Ptr) -> Ptr,
     bin_get_by_name: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     element_set_state: unsafe extern "C" fn(Ptr, c_int) -> c_int,
-    element_send_event: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
+    element_get_static_pad: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
+    pad_send_event: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
     element_factory_find: unsafe extern "C" fn(*const c_char) -> Ptr,
     object_unref: unsafe extern "C" fn(Ptr),
     set_object_arg: unsafe extern "C" fn(Ptr, *const c_char, *const c_char),
@@ -56,10 +57,11 @@ const STATE_NULL: c_int = 1;
 const STATE_PLAYING: c_int = 4;
 const STATE_CHANGE_FAILURE: c_int = 0;
 const MAP_READ: c_int = 1;
-/// `GST_EVENT_CUSTOM_UPSTREAM`: number 256, upstream. Sent to the encoder
-/// itself, a key unit request applies to the very next picture; one pushed
-/// down from appsrc waits behind the picture already on its way, and the
-/// viewer gets a frame it can't decode first.
+/// `GST_EVENT_CUSTOM_UPSTREAM`: number 256, upstream. Sent into the
+/// encoder's source pad, as if from downstream, a key unit request applies
+/// to the very next picture; one pushed down from appsrc waits behind the
+/// picture already on its way, and the viewer gets a frame it can't decode
+/// first.
 const EVENT_CUSTOM_UPSTREAM: c_int = (256 << 8) | 1;
 
 fn lib() -> Result<&'static Lib> {
@@ -77,7 +79,8 @@ fn load() -> Result<Lib> {
             parse_launch: symbol(g, "gst_parse_launch")?,
             bin_get_by_name: symbol(g, "gst_bin_get_by_name")?,
             element_set_state: symbol(g, "gst_element_set_state")?,
-            element_send_event: symbol(g, "gst_element_send_event")?,
+            element_get_static_pad: symbol(g, "gst_element_get_static_pad")?,
+            pad_send_event: symbol(g, "gst_pad_send_event")?,
             element_factory_find: symbol(g, "gst_element_factory_find")?,
             object_unref: symbol(g, "gst_object_unref")?,
             set_object_arg: symbol(g, "gst_util_set_object_arg")?,
@@ -130,10 +133,18 @@ pub struct Encoder {
     src: Ptr,
     sink: Ptr,
     enc: Ptr,
+    /// The encoder's source pad, where key unit requests go in.
+    enc_src: Ptr,
     element: String,
     kbps: u32,
+    w: usize,
+    h: usize,
+    fps: u32,
     /// Pictures that came out, for the first few lines of the log.
     out: u32,
+    /// The element ignores keyframe requests (x264enc does): a new
+    /// pipeline, whose first picture is always one, stands in for them.
+    restart_for_key: bool,
 }
 
 // SAFETY: GStreamer objects are thread-safe; one thread drives the encoder.
@@ -175,6 +186,16 @@ impl Encoder {
     }
 
     fn open(lib: &'static Lib, element: &str, w: usize, h: usize, kbps: u32, fps: u32) -> Result<Encoder> {
+        let mut e = Encoder::start(lib, element, w, h, kbps, fps)?;
+        // The proof: a keyframe comes out of a black picture.
+        match e.push_pull(&Picture::new(w, h), false, Duration::from_secs(3))? {
+            (_, true) => Ok(e),
+            _ => bail!("the first picture isn't a keyframe"),
+        }
+    }
+
+    /// A pipeline for `element`, playing, nothing pushed yet.
+    fn start(lib: &'static Lib, element: &str, w: usize, h: usize, kbps: u32, fps: u32) -> Result<Encoder> {
         let settings = match element {
             "vah264enc" | "vah264lpenc" => format!("rate-control=cbr bitrate={kbps} b-frames=0 ref-frames=1 target-usage=7"),
             "vaapih264enc" => format!("rate-control=cbr bitrate={kbps} max-bframes=0"),
@@ -207,8 +228,9 @@ impl Encoder {
             unsafe { (lib.bin_get_by_name)(pipeline, n.as_ptr()) }
         };
         let (src, sink, enc) = (get("src"), get("sink"), get("enc"));
-        let mut e = Encoder { lib, pipeline, src, sink, enc, element: element.to_string(), kbps, out: 0 };
-        if src.is_null() || sink.is_null() || enc.is_null() {
+        let enc_src = if enc.is_null() { null_mut() } else { unsafe { (lib.element_get_static_pad)(enc, c"src".as_ptr()) } };
+        let e = Encoder { lib, pipeline, src, sink, enc, enc_src, element: element.to_string(), kbps, w, h, fps, out: 0, restart_for_key: false };
+        if src.is_null() || sink.is_null() || enc.is_null() || enc_src.is_null() {
             bail!("pipeline without its elements");
         }
         // A live pipeline finishes starting with its first picture, so
@@ -216,11 +238,17 @@ impl Encoder {
         if unsafe { (lib.element_set_state)(pipeline, STATE_PLAYING) } == STATE_CHANGE_FAILURE {
             bail!("the pipeline doesn't start");
         }
-        // The proof: a keyframe comes out of a black picture.
-        match e.push_pull(&Picture::new(w, h), true, Duration::from_secs(3))? {
-            (_, true) => Ok(e),
-            _ => bail!("the first picture isn't a keyframe"),
-        }
+        Ok(e)
+    }
+
+    /// Swaps in a new pipeline; its first picture is a keyframe.
+    fn restart(&mut self) -> Result<()> {
+        let mut fresh = Encoder::start(self.lib, &self.element, self.w, self.h, self.kbps, self.fps)?;
+        fresh.out = self.out;
+        fresh.restart_for_key = self.restart_for_key;
+        // The old pipeline stops as it drops.
+        drop(std::mem::replace(self, fresh));
+        Ok(())
     }
 
     pub fn name(&self) -> String {
@@ -238,13 +266,24 @@ impl Encoder {
 
     pub fn encode(&mut self, p: &Picture, key: bool) -> Result<Option<(Vec<u8>, bool)>> {
         let t = std::time::Instant::now();
-        let (data, k) = self.push_pull(p, key, Duration::from_millis(250))?;
+        let (mut data, mut k) = if key && self.restart_for_key {
+            self.restart()?;
+            self.push_pull(p, false, Duration::from_secs(3))?
+        } else {
+            self.push_pull(p, key, Duration::from_millis(250))?
+        };
+        if key && !k {
+            // The request was ignored, and the viewer can't show what came
+            // out: the same picture again, from a new pipeline.
+            warn!("{} ignores keyframe requests; a new pipeline makes each one", self.element);
+            self.restart_for_key = true;
+            self.restart()?;
+            (data, k) = self.push_pull(p, false, Duration::from_secs(3))?;
+            ensure!(k, "a new pipeline didn't start with a keyframe");
+        }
         self.out += 1;
         if self.out <= 3 {
             info!("{}: picture {} is {} bytes{} after {} ms", self.element, self.out, data.len(), if k { ", a keyframe" } else { "" }, t.elapsed().as_millis());
-        }
-        if key && !k {
-            warn!("{}: asked for a keyframe, got another picture", self.element);
         }
         Ok(Some((data, k)))
     }
@@ -258,8 +297,9 @@ impl Encoder {
                 let st = (lib.structure_from_string)(s.as_ptr(), null_mut());
                 if !st.is_null() {
                     let ev = (lib.event_new_custom)(EVENT_CUSTOM_UPSTREAM, st);
-                    if !ev.is_null() {
-                        (lib.element_send_event)(self.enc, ev);
+                    // Takes the event.
+                    if !ev.is_null() && (lib.pad_send_event)(self.enc_src, ev) == 0 {
+                        debug!("{}: the key unit request wasn't taken", self.element);
                     }
                 }
             }
@@ -305,7 +345,7 @@ impl Drop for Encoder {
     fn drop(&mut self) {
         unsafe {
             (self.lib.element_set_state)(self.pipeline, STATE_NULL);
-            for p in [self.src, self.sink, self.enc] {
+            for p in [self.enc_src, self.src, self.sink, self.enc] {
                 if !p.is_null() {
                     (self.lib.object_unref)(p);
                 }

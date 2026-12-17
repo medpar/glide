@@ -9,7 +9,7 @@ use super::notify::Notify;
 use anyhow::{Result, bail};
 use glide_core::CursorShape;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -77,6 +77,10 @@ struct State {
     /// Buffers seen, and whether what they say about the pointer was logged.
     buffers: u32,
     pointer_logged: bool,
+    /// Mutter sent a picture of the pointer; until then an arrow stands in,
+    /// drawn at this scale (0: not yet).
+    real_pointer: bool,
+    arrow_scale: u32,
 }
 
 impl Default for Damage {
@@ -314,7 +318,26 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
                 None => {}
             }
         }
-        if let Some(sprite) = unsafe { read_pointer(sb) } {
+        if let Some(mut sprite) = unsafe { read_pointer(sb) } {
+            match sprite {
+                Sprite::Shape(_) => st.real_pointer = true,
+                // GNOME without a pointing device, as on a server, never
+                // shows its pointer, and viewers still need one.
+                Sprite::Hidden | Sprite::Moved if !st.real_pointer => {
+                    let scale = ARROW_SCALE.load(Ordering::Relaxed).clamp(100, 300);
+                    if st.arrow_scale != scale {
+                        if st.arrow_scale == 0 {
+                            tracing::info!("screen: GNOME shows no pointer; viewers get an arrow");
+                        }
+                        st.arrow_scale = scale;
+                        sprite = Sprite::Shape(arrow(scale));
+                    } else {
+                        st.hidden = false;
+                        sprite = Sprite::Moved;
+                    }
+                }
+                _ => {}
+            }
             // A picture not taken yet stays news.
             let pending = st.pointer.take().and_then(|old| old.shape);
             st.pointer = Some(match sprite {
@@ -442,6 +465,70 @@ unsafe fn read_pointer(sb: *const SpaBuffer) -> Option<Sprite> {
     Some(Sprite::Moved)
 }
 
+/// The scale of the virtual monitor, in percent, for the arrow that stands
+/// in for a pointer GNOME doesn't show.
+pub static ARROW_SCALE: AtomicU32 = AtomicU32::new(100);
+
+/// A plain arrow, black with a white edge as GNOME draws its own, its tip
+/// the hot spot.
+fn arrow(scale_percent: u32) -> CursorShape {
+    // The outline in 1x pixels, the tip at the origin.
+    const OUTLINE: [(f32, f32); 7] = [(0.0, 0.0), (0.0, 15.5), (3.8, 12.0), (6.4, 18.0), (8.8, 17.0), (6.3, 11.2), (11.2, 11.2)];
+    const N: u32 = 4;
+    let s = scale_percent.clamp(100, 300) as f32 / 100.0;
+    let (w, h) = ((14.0 * s).ceil() as usize, (21.0 * s).ceil() as usize);
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let (mut white, mut black) = (0u32, 0u32);
+            for i in 0..N * N {
+                // Samples spread over the pixel; the edge is a pixel wide
+                // all round, so the tip sits one pixel in.
+                let px = (x as f32 + ((i % N) as f32 + 0.5) / N as f32) / s - 1.0;
+                let py = (y as f32 + ((i / N) as f32 + 0.5) / N as f32) / s - 1.0;
+                if inside(&OUTLINE, px, py) {
+                    black += 1;
+                } else if edge_distance(&OUTLINE, px, py) <= 1.0 {
+                    white += 1;
+                }
+            }
+            let a = (white + black) * 255 / (N * N);
+            let v = if white + black == 0 { 0 } else { white * 255 / (white + black) };
+            rgba.extend_from_slice(&[v as u8, v as u8, v as u8, a as u8]);
+        }
+    }
+    let hot = s.round() as u16;
+    CursorShape { width: w as u16, height: h as u16, hot_x: hot, hot_y: hot, rgba }
+}
+
+/// Whether a point is inside a polygon (even-odd).
+fn inside(poly: &[(f32, f32)], x: f32, y: f32) -> bool {
+    let mut c = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let ((xi, yi), (xj, yj)) = (poly[i], poly[j]);
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            c = !c;
+        }
+        j = i;
+    }
+    c
+}
+
+/// The distance from a point to a polygon's nearest edge.
+fn edge_distance(poly: &[(f32, f32)], x: f32, y: f32) -> f32 {
+    let mut best = f32::MAX;
+    for i in 0..poly.len() {
+        let (ax, ay) = poly[i];
+        let (bx, by) = poly[(i + 1) % poly.len()];
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        let (ex, ey) = (ax + t * dx - x, ay + t * dy - y);
+        best = best.min((ex * ex + ey * ey).sqrt());
+    }
+    best
+}
+
 /// Waits until the screen's stream knows its size, or fails.
 pub fn wait_ready(screen: &Screen, wake: &Notify, timeout: Duration) -> Result<(u32, u32)> {
     let deadline = std::time::Instant::now() + timeout;
@@ -458,5 +545,27 @@ pub fn wait_ready(screen: &Screen, wake: &Notify, timeout: Duration) -> Result<(
             bail!("the screen's stream didn't start");
         }
         wake.wait(seen, left.min(Duration::from_millis(100)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arrow;
+
+    #[test]
+    fn the_stand_in_arrow_is_black_edged_in_white() {
+        let a = arrow(100);
+        assert_eq!((a.width, a.height, a.hot_x, a.hot_y), (14, 21, 1, 1));
+        assert_eq!(a.rgba.len(), 14 * 21 * 4);
+        let px = |x: usize, y: usize| &a.rgba[(y * 14 + x) * 4..][..4];
+        // Inside the head: black and opaque. At the edge: white. Beside the
+        // tail: clear.
+        assert_eq!(px(3, 8), [0, 0, 0, 255]);
+        assert!(px(0, 8)[0] > 200 && px(0, 8)[3] > 200);
+        assert_eq!(px(12, 3)[3], 0);
+        assert_eq!(px(2, 19)[3], 0);
+        // Twice the scale, twice the size.
+        let b = arrow(200);
+        assert_eq!((b.width, b.height, b.hot_x), (28, 42, 2));
     }
 }
