@@ -34,6 +34,9 @@ env:
   # How long each host stays up once all three are online, for the other two
   # to finish with it.
   HOLD_SECONDS: "420"
+  # A computer shows one viewer at a time (a second one takes over), so the
+  # three connect in turn: the PC first, then the Mac, then Linux.
+  TURN_SECONDS: "60"
 
 jobs:
   pc:
@@ -210,6 +213,7 @@ jobs:
             sleep 5
           done
           echo "HOLD_UNTIL=$(( $(date +%s) + HOLD_SECONDS ))" >> "$GITHUB_ENV"
+          sleep "$TURN_SECONDS"
           code=0
           for t in pc linux; do
             id=$(id_of $t)
@@ -325,6 +329,7 @@ jobs:
             sleep 5
           done
           echo "HOLD_UNTIL=$(( $(date +%s) + HOLD_SECONDS ))" >> "$GITHUB_ENV"
+          sleep $(( 2 * TURN_SECONDS ))
           code=0
           for t in pc mac; do
             id=$(id_of $t)
