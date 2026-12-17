@@ -45,6 +45,9 @@ pub struct Host {
 
 /// How long the computer stays to itself after someone there ends a session:
 /// long enough for an older viewer's first attempt to reconnect.
+/// The status a host shows until it has a relay.
+pub const NO_RELAY: &str = "Enter your relay's address";
+
 const HOLD_AFTER_ENDED_AT_PC: Duration = Duration::from_secs(10);
 
 /// The PC's own admission, turning everyone away while `held`.
@@ -114,6 +117,15 @@ impl Host {
         let mut backoff = Duration::from_secs(1);
         loop {
             let cfg = self.store.snapshot();
+            if !glide_core::is_relay(&cfg.relay) {
+                // A build without a relay waits until one is entered.
+                self.status.send_modify(|s| {
+                    s.online = false;
+                    s.error = Some(NO_RELAY.into());
+                });
+                self.reconnect.notified().await;
+                continue;
+            }
             let relay = Relay::new(&cfg.relay);
             let url = relay.listen_url(&cfg.host_id, &self.store.identity(), &host_name());
             match ws::connect(&url).await {

@@ -398,7 +398,7 @@ public sealed partial class MainWindow : Window
         Bandwidth.SelectedIndex = Math.Max(0, Array.FindIndex(Choices.Bandwidth, c => c.Kbps == p.MaxBitrateKbps));
         AllowDirect.IsOn = p.AllowDirect;
         RelayBox.Text = p.Relay ?? "";
-        RelayBox.PlaceholderText = Native.DefaultRelay;
+        RelayBox.PlaceholderText = Native.DefaultRelay.Contains("relay.invalid") ? "https://glide-relay.example.workers.dev" : Native.DefaultRelay;
         loading = false;
     }
 

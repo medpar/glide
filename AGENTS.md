@@ -113,6 +113,8 @@ GitHub runners stand in for a real PC and Mac.
 | `ios.yml` | pushes to `main` that touch `ios/` | unit tests, then UI tests on iPhone and iPad simulators against a synthetic host |
 | `cross.yml` | on demand (`id`, `password`) | a PC, a Mac and a Linux server, each reaching the other two over the production relay: picture and SSH |
 | `release-artifacts.yml` | from `release.sh` | the Linux binaries and Glide Connect's app for a release |
+| `downloads.yml` | every `v*` tag `release.sh` pushes | builds every app without a relay and publishes them as a GitHub release, the README's downloads |
+| `pages.yml` | pushes to `main` that touch `site/` | publishes the project page on GitHub Pages |
 
 ```bash
 ID=$(python3 -c "import secrets; print(secrets.randbelow(9 * 10**8) + 10**8)")
@@ -154,6 +156,11 @@ gh run download <run-id>    # artifacts: pc-logs, mac-shots (last-session-fullsc
 - signs the update manifests and deploys the relay;
 - checks that the live manifests show the new version;
 - commits `Release X.Y.Z`, tags `vX.Y.Z` and pushes.
+
+The tag starts `downloads.yml`, which publishes the same version on GitHub without a relay
+inside (`glide_core::BUILT_IN_RELAY` is false): the hosts wait until a relay is entered (the
+Windows window, the Mac and Linux apps' settings, or `glide --set-relay`), and the viewers
+report `no_relay` until one is set. Builds made with `GLIDE_RELAY_URL` never show any of it.
 
 `GLIDE_COMMIT_TRAILER` adds a trailer to that commit. The script needs the secrets in
 `~/Library/Application Support/Glide Release` (keys, signing keychain, `signing-identity` and

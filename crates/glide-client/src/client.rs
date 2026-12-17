@@ -152,12 +152,16 @@ fn error_code(e: &anyhow::Error) -> &'static str {
         Some(ConnectError::Cancelled) => "cancelled",
         Some(ConnectError::RelayUnreachable) => "relay_unreachable",
         Some(ConnectError::EndedAtPc) => "ended_at_pc",
+        Some(ConnectError::NoRelay) => "no_relay",
         None => "lost",
     }
 }
 
 async fn run(cfg: ConnectConfig, mut cmds: mpsc::UnboundedReceiver<Cmd>, ev: Arc<dyn Fn(Event) + Send + Sync>) -> Result<()> {
     glide_core::install_crypto_provider();
+    if !glide_core::is_relay(&cfg.relay) {
+        return Err(ConnectError::NoRelay.into());
+    }
     let identity = Identity::from_bytes(&unb64(&cfg.identity)?)?;
     let pinned = match &cfg.pinned_host_key {
         Some(k) if !k.is_empty() => {

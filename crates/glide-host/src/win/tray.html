@@ -41,11 +41,11 @@
   button.link { border: 0; background: none; color: var(--accent); padding: 0; min-height: 0; }
   button.link:hover { text-decoration: underline; }
   .row { display: flex; align-items: center; gap: 8px; }
-  input[type=password] {
+  input[type=password], input[type=url] {
     flex: 1; font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--field-line);
     border-bottom-color: var(--muted); border-radius: 4px; padding: 5px 10px; min-height: 32px; outline: none;
   }
-  input[type=password]:focus { border-bottom: 2px solid var(--accent); padding-bottom: 4px; }
+  input[type=url]:focus, input[type=password]:focus { border-bottom: 2px solid var(--accent); padding-bottom: 4px; }
   .error { color: var(--danger); }
   .error:empty { display: none; }
   .toggle { display: flex; align-items: center; gap: 12px; cursor: default; }
@@ -72,6 +72,16 @@
     </div>
     <div class="status"><span class="dot" id="dot"></span><span id="status">Starting…</span></div>
   </div>
+
+  <section id="relay-section" hidden>
+    <h2>Relay</h2>
+    <div class="muted">The address of your Glide relay. Use the same one on every computer.</div>
+    <div class="row">
+      <input type="url" id="relay" placeholder="https://glide-relay.example.workers.dev" spellcheck="false">
+      <button class="primary" id="relay-save">Save</button>
+    </div>
+    <div class="error" id="relay-error"></div>
+  </section>
 
   <section>
     <h2>Password</h2>
@@ -128,10 +138,15 @@
     } else if (s.online) {
       $("dot").className = "dot ok";
       $("status").textContent = s.has_password || s.devices.length ? "Ready for connections" : "Set a password to pair your Mac";
+    } else if (s.built_in_relay === false && !/^https?:\/\//.test(s.relay || "") || /relay\.invalid/.test(s.relay || "")) {
+      $("dot").className = "dot warn";
+      $("status").textContent = "Enter your relay's address";
     } else {
       $("dot").className = "dot warn";
       $("status").textContent = "Offline, retrying…";
     }
+    $("relay-section").hidden = s.built_in_relay !== false;
+    if (document.activeElement !== $("relay")) $("relay").value = /relay\.invalid/.test(s.relay || "") ? "" : (s.relay || "");
     $("disconnect").hidden = !s.session;
     if (!editing) {
       $("pw-set").hidden = !s.has_password;
@@ -181,6 +196,15 @@
     editing = false;
   };
   $("pw-save").onclick = save;
+  const saveRelay = () => {
+    const url = $("relay").value.trim().replace(/\/+$/, "");
+    if (!/^https?:\/\/[^\s/]+/.test(url)) { $("relay-error").textContent = "Enter an address that starts with https://"; return; }
+    $("relay-error").textContent = "";
+    send({ cmd: "set_relay", url });
+    $("relay").blur();
+  };
+  $("relay-save").onclick = saveRelay;
+  $("relay").addEventListener("keydown", (e) => { if (e.key === "Enter") saveRelay(); });
   $("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") save(); if (e.key === "Escape" && state?.has_password) { editing = false; render(state); } });
   $("allow").onclick = () => send({ cmd: "set_allow_new", value: !(state && state.allow_new_devices) });
   $("disconnect").onclick = () => send({ cmd: "disconnect" });

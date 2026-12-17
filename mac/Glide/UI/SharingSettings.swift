@@ -81,6 +81,11 @@ final class SharingModel: ObservableObject {
                 switch result {
                 case let .success(status):
                     if status != self.status { self.status = status }
+                    // Glide Host built without a relay listens on the one in Settings.
+                    let relay = Prefs.relay.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    if req["cmd"] as? String == "status", status.built_in_relay == false, Prefs.hasRelay, status.relay != relay {
+                        self.send(["cmd": "set_relay", "url": relay])
+                    }
                     if self.unanswered != 0 { self.unanswered = 0 }
                     done?(nil)
                 case let .failure(error as GlideHost.Failure) where error.message == GlideHost.Failure.notRunning.message:
@@ -195,6 +200,8 @@ struct SharingSettings: View {
             // Device names run up to 64 characters.
             label("Connected to \(session.name)", .accentColor, oneLine: true)
                 .help(session.name)
+        } else if s.needsRelay && !Prefs.hasRelay {
+            label("Enter your relay's address in Advanced settings", .orange)
         } else if let problem = s.problem, !problem.isEmpty {
             label(problem, .orange)
         } else if s.online {

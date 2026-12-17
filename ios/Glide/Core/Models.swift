@@ -283,6 +283,7 @@ struct SessionError: Equatable {
         case "relay_unreachable": "No internet connection"
         case "closed": "The session ended"
         case "ended_at_pc": "Someone at the PC ended the session"
+        case "no_relay": "Choose a relay"
         case "invalid": "Something's wrong with this PC's settings"
         default: "The connection was lost"
         }
@@ -300,6 +301,7 @@ struct SessionError: Equatable {
         case "relay_unreachable": "Check this \(Device.model)'s internet connection and try again."
         case "closed": message.flatMap { $0.isEmpty ? nil : $0 } ?? "The PC ended the session."
         case "ended_at_pc": "Ctrl was pressed three times on the PC's own keyboard."
+        case "no_relay": "Enter your relay's address in Settings."
         case "invalid": message ?? ""
         default: "Check the network on both devices and try again."
         }

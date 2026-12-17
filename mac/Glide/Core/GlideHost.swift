@@ -120,6 +120,12 @@ struct SharingStatus: Decodable, Equatable {
     let permissions: Permissions?
     /// Why the host can't share the screen, in a sentence for people.
     let problem: String?
+    /// The relay the host listens on, and whether its build has one built in.
+    var relay: String?
+    var built_in_relay: Bool?
+
+    /// A build without a relay that has none set yet.
+    var needsRelay: Bool { built_in_relay == false && !(relay ?? "").hasPrefix("http") || (relay ?? "").contains("relay.invalid") }
 
     init(id: String, online: Bool, session: Session? = nil, has_password: Bool, allow_new_devices: Bool, devices: [Device],
          permissions: Permissions? = nil, problem: String? = nil) {

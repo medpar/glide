@@ -1,0 +1,162 @@
+name: downloads
+
+# Builds every app for a release tag without a relay inside and publishes them
+# as a GitHub release, the downloads the README and the project page link to.
+# Whoever installs them enters their own relay's address in the app. Nothing
+# here knows the maintainer's relay: those builds come from scripts/release.sh.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag to build (v1.5.0)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and pack
+        run: |
+          cargo build --release -p glide-linux -p glide-host
+          strip target/release/glide target/release/glide-linux
+          scripts/package-linux.sh ${{ matrix.arch }} target/release/glide target/release/glide-linux dist
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dl-linux-${{ matrix.arch }}
+          path: dist/glide-linux-${{ matrix.arch }}.tar.gz
+          retention-days: 3
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Glide for Windows (shares the PC)
+        run: |
+          cargo build --release -p glide-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\glide.exe dist\GlideSetup.exe
+      - name: Glide Connect (reaches other computers)
+        run: |
+          dotnet publish windows\GlideConnect\GlideConnect.csproj -c Release -r win-x64 -p:Platform=x64 -o app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import shutil; shutil.make_archive('GlideConnect-app', 'zip', 'app')"
+      - name: Glide Connect's setup
+        shell: bash
+        run: scripts/package-windows-client.sh GlideConnect-app.zip dist && ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dl-windows
+          path: |
+            dist/GlideSetup.exe
+            dist/GlideConnectSetup.exe
+          retention-days: 3
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          scripts/fetch-sparkle.sh
+          xcodebuild -quiet -project mac/Glide.xcodeproj -scheme Glide -configuration Release \
+            -derivedDataPath build -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO build
+      - name: Sign (ad hoc) and pack
+        run: |
+          APP=build/Build/Products/Release/Glide.app
+          # Inside out, as a release is: everything, then the helper with the
+          # hardened runtime, then the app around it.
+          codesign --force --deep -s - "$APP"
+          codesign --force -s - --options runtime "$APP/Contents/Library/LoginItems/Glide Host.app"
+          codesign --force -s - "$APP"
+          codesign --verify --deep --strict "$APP"
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" dist/Glide-mac.zip
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dl-mac
+          path: dist/Glide-mac.zip
+          retention-days: 3
+
+  publish:
+    needs: [linux, windows, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dl-*
+          path: dist
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          cat > notes.md <<'EOF'
+          | | Download |
+          | --- | --- |
+          | **Mac** (Apple silicon, macOS 14+) | `Glide-mac.zip`: reach other computers, and share this Mac |
+          | **Windows** (11, x64) | `GlideSetup.exe`: share this PC |
+          | **Windows** (10 and 11, x64) | `GlideConnectSetup.exe`: Glide Connect, to reach other computers |
+          | **Linux** (GNOME 46+, or a server) | `glide-linux-x86_64.tar.gz` or `glide-linux-aarch64.tar.gz` |
+
+          These builds have no relay inside: deploy your own (see the README) and enter its address in each app.
+          They're signed ad hoc, not by Apple or Microsoft: on a Mac, choose Open Anyway in System Settings ›
+          Privacy & Security; on Windows, More info › Run anyway.
+          EOF
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Glide ${TAG#v}" --notes-file notes.md --verify-tag
+          fi

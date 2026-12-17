@@ -61,7 +61,7 @@ struct SettingsView: View {
                     Toggle("Allow direct connections", isOn: $direct)
                         .onChange(of: direct) { _, v in Prefs.allowDirect = v }
                     LabeledContent("Relay") {
-                        TextField("Relay", text: $relay, prompt: Text(Prefs.builtInRelay))
+                        TextField("Relay", text: $relay, prompt: Text(Prefs.builtInRelay.contains("relay.invalid") ? "https://glide-relay.example.workers.dev" : Prefs.builtInRelay))
                             .multilineTextAlignment(.trailing)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)

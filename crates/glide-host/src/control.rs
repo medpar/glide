@@ -45,6 +45,7 @@ pub fn status_json(host: &Host, extra: &dyn Extra) -> Value {
         "version": glide_core::VERSION,
         "auto_update": cfg.auto_update,
         "relay": cfg.relay,
+        "built_in_relay": glide_core::BUILT_IN_RELAY,
     });
     if let (Some(obj), Value::Object(more)) = (v.as_object_mut(), extra.status()) {
         obj.extend(more);

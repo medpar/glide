@@ -47,6 +47,7 @@ pub fn error_title(code: &str) -> &'static str {
         "relay_unreachable" => "No internet connection",
         "closed" => "The session ended",
         "ended_at_pc" => "Someone at the PC ended the session",
+        "no_relay" => "Choose a relay",
         "invalid" => "Something's wrong with this PC's settings",
         _ => "The connection was lost",
     }
@@ -66,6 +67,7 @@ pub fn error_detail(code: &str, message: Option<&str>) -> String {
         "relay_unreachable" => "Check this computer's internet connection and try again.".into(),
         "closed" => message.filter(|m| !m.is_empty()).unwrap_or("The PC ended the session.").to_string(),
         "ended_at_pc" => "Ctrl was pressed three times on the PC's own keyboard.".into(),
+        "no_relay" => "Enter your relay's address in Preferences › Advanced.".into(),
         "invalid" => message.unwrap_or("").to_string(),
         _ => "Check the network on both computers and try again.".into(),
     }
