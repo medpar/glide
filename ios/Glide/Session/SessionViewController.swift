@@ -61,7 +61,7 @@ final class SessionViewController: UIViewController, RemoteSessionDelegate {
               let window = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first,
               var top = window.rootViewController else { return }
         while let next = top.presentedViewController { top = next }
-        let fps = min(120, max(30, scene.screen.maximumFramesPerSecond))
+        let fps = min(120, max(30, TestHooks.maxFps ?? scene.screen.maximumFramesPerSecond))
         guard let renderer = Renderer(maxFps: fps) else { return }
         let vc = SessionViewController(pc: pc, renderer: renderer, maxFps: fps)
         current = vc

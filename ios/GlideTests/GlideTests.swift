@@ -19,6 +19,11 @@ final class PlatformTests: XCTestCase {
         XCTAssertEqual(PCEditor.typing("731406289"), "731 406 289")
         XCTAssertEqual(PCEditor.typing("7314"), "731 4")
         XCTAssertEqual(PCEditor.typing("731-406-289-1"), "731 406 289")
+        // The caret stays after the same digits once spaces come and go.
+        XCTAssertEqual(PCEditor.caretOffset(after: 4, in: "731 406 289"), 5)
+        XCTAssertEqual(PCEditor.caretOffset(after: 3, in: "731 4"), 3)
+        XCTAssertEqual(PCEditor.caretOffset(after: 0, in: "731"), 0)
+        XCTAssertEqual(PCEditor.caretOffset(after: 12, in: "731 406 289"), 11)
     }
 }
 
