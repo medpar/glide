@@ -1,0 +1,4 @@
+module GlideCore {
+    header "../../crates/glide-client/include/glide.h"
+    export *
+}
