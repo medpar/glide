@@ -172,7 +172,8 @@ fn install(opts: &Options) -> Result<()> {
     let old = programs.join(format!("{APP}.old"));
     let _ = std::fs::remove_dir_all(&new);
     let _ = std::fs::remove_dir_all(&old);
-    let size = payload::extract(zip, &new).context("unpacking Glide Connect")?;
+    let zip = payload::unpack(zip).context("This setup is damaged. Download it again.")?;
+    let size = payload::extract(&zip, &new).context("unpacking Glide Connect")?;
     if !new.join(EXE).is_file() {
         let _ = std::fs::remove_dir_all(&new);
         bail!("This setup is incomplete. Download it again.");

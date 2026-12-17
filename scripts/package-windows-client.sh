@@ -49,15 +49,17 @@ PYTHON=python3
 "$PYTHON" -c "" 2>/dev/null || PYTHON=python
 "$PYTHON" - "$APP_ZIP" "$BIN/glide_native.dll" "$BIN/glide-connect-setup.exe" "$OUT/GlideConnectSetup.exe" <<'EOF'
 # The setup program, then the app as a zip, its length (u64 LE) and a tag:
-# crates/glide-winsetup/src/payload.rs reads it back.
-import hashlib, io, struct, sys, zipfile
+# crates/glide-winsetup/src/payload.rs reads it back. The zip stores its
+# files and is compressed whole with xz, a third smaller than a deflated zip.
+import hashlib, io, lzma, struct, sys, zipfile
 
 app_zip, dll, setup, out = sys.argv[1:]
 files = {}
 with zipfile.ZipFile(app_zip) as src:
     for info in src.infolist():
         name = info.filename.replace("\\", "/")
-        if not name.endswith("/"):
+        # Debugging symbols stay out of the download.
+        if not name.endswith("/") and not name.lower().endswith(".pdb"):
             files[name] = src.read(info)
 if "GlideConnect.exe" not in files:
     sys.exit(f"{app_zip}: GlideConnect.exe isn't at its top")
@@ -68,9 +70,10 @@ buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w") as z:
     for name in sorted(files):
         info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
-        info.compress_type = zipfile.ZIP_DEFLATED
-        z.writestr(info, files[name], compresslevel=9)
-payload = buf.getvalue()
+        info.compress_type = zipfile.ZIP_STORED
+        z.writestr(info, files[name])
+# One block, CRC32: what the setup's decoder (lzma-rs) reads.
+payload = lzma.compress(buf.getvalue(), format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, preset=9 | lzma.PRESET_EXTREME)
 with open(setup, "rb") as f:
     data = f.read() + payload + struct.pack("<Q", len(payload)) + b"GlideApp"
 with open(out, "wb") as f:
@@ -78,5 +81,5 @@ with open(out, "wb") as f:
 print(f"{out}: {len(files)} files, {len(data) / 2**20:.1f} MiB, sha256 {hashlib.sha256(data).hexdigest()}")
 # The relay serves downloads as Workers static assets, 25 MiB at most each.
 if len(data) > 25 * 2**20:
-    print("warning: larger than the 25 MiB the relay can serve as one file")
+    sys.exit("larger than the 25 MiB the relay can serve as one file")
 EOF
