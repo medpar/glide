@@ -37,10 +37,6 @@ enum TestHooks {
     /// A lower frame rate for UI tests, which a simulator on a shared machine
     /// can't keep up with at 120 Hz while it also answers the test runner.
     static let maxFps = value("--max-fps").flatMap { Int($0) }
-    /// `--fit-scale S`: the desktop asked of the PC has S pixels per point
-    /// rather than the screen's own, so a shared test machine encodes and
-    /// decodes a smaller picture.
-    static let fitScale = value("--fit-scale").flatMap { Double($0) }.map { CGFloat($0) }
 
     private static var launchedOnce = false
     private static var figureTimer: Timer?
