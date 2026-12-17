@@ -1,0 +1,343 @@
+name: cross
+
+# Every pair of systems, each on a runner of its own, over the production
+# relay (the GLIDE_RELAY_URL secret). A Windows PC (the installed service), a
+# Mac (the host Glide Host runs, capturing the screen) and a Linux server
+# (the user service with its headless GNOME Shell) each share their screen,
+# and glide-cli on each of them connects to the other two: the picture, then
+# a command over SSH. Give every run a fresh random ID and password, as for
+# e2e.yml; the PC takes the ID, the Mac the next one and Linux the one after:
+#
+#   ID=$(python3 -c "import secrets; print(secrets.randbelow(9 * 10**8) + 10**8)")
+#   PW=$(python3 -c "import secrets; print(secrets.token_urlsafe(12))")
+#   gh workflow run cross.yml -f id=$ID -f password="$PW"
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: 9-digit ID for the PC (the Mac and Linux take the next two)
+        required: true
+      password:
+        description: Password for all three
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_LOG: info,quinn=warn
+  RELAY: ${{ secrets.GLIDE_RELAY_URL }}
+  GLIDE_RELAY_URL: ${{ secrets.GLIDE_RELAY_URL }}
+  BASE_ID: ${{ inputs.id }}
+  # How long each host stays up once all three are online, for the other two
+  # to finish with it.
+  HOLD_SECONDS: "420"
+
+jobs:
+  pc:
+    name: Windows PC
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - name: Hide the relay and the password in the logs
+        run: |
+          # From the event, not the script: a step's script is shown in its log.
+          $pw = (Get-Content -Raw $env:GITHUB_EVENT_PATH | ConvertFrom-Json).inputs.password
+          Write-Output "::add-mask::$pw"
+          "PW=$pw" | Out-File -Append $env:GITHUB_ENV
+          if ($env:RELAY) {
+            $h = ([uri]$env:RELAY).Host
+            Write-Output "::add-mask::$h"
+            $p = $h.Substring($h.IndexOf('.') + 1)
+            if ($p -ne $h -and $p.Contains('.')) { Write-Output "::add-mask::$p" }
+          }
+          $b = [int64]$env:BASE_ID - 100000000
+          $ids = 0..2 | ForEach-Object { (($b + $_) % 900000000) + 100000000 }
+          "ID_PC=$($ids[0])", "ID_MAC=$($ids[1])", "ID_LINUX=$($ids[2])" | Out-File -Append $env:GITHUB_ENV
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        run: |
+          cargo build --release -p glide-host
+          cargo build --release -p glide-client --features cli
+
+      - name: Share this PC
+        run: |
+          New-Item -ItemType Directory -Force C:\ProgramData\Glide, logs | Out-Null
+          Set-Content -Encoding ascii C:\ProgramData\Glide\config.json ('{"host_id":"' + $env:ID_PC + '"}')
+          # A GUI-subsystem program: piping makes PowerShell wait for it.
+          target\release\glide.exe --install | Out-Host
+          $exe = "C:\Program Files\Glide\glide.exe"
+          for ($i = 0; $i -lt 60; $i++) { try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { $st = $null }; if ($st.id) { break }; Start-Sleep 1 }
+          & $exe --set-password $env:PW | Out-Host
+          for ($i = 0; $i -lt 60; $i++) { Start-Sleep 2; try { $st = (& $exe --status | Out-String | ConvertFrom-Json) } catch { continue }; if ($st.online) { break } }
+          if (-not $st.online -or ($st.id -replace ' ', '') -ne $env:ID_PC) { Write-Host "FAIL: the PC isn't online with its ID"; exit 1 }
+          Start-Process notepad -WindowStyle Maximized
+          "PC online, version $($st.version)"
+
+      - name: Connect to the Mac and Linux
+        run: |
+          $deadline = (Get-Date).AddMinutes(30)
+          $up = @{}
+          while ((Get-Date) -lt $deadline -and $up.Count -lt 2) {
+            foreach ($t in @(@{ name = "mac"; id = $env:ID_MAC }, @{ name = "linux"; id = $env:ID_LINUX })) {
+              if ($up.ContainsKey($t.name)) { continue }
+              try { $s = Invoke-RestMethod "$env:RELAY/v1/h/$($t.id)/status" } catch { $s = $null }
+              if ($s.online) { $up[$t.name] = $t.id; "$($t.name) is online" }
+            }
+            if ($up.Count -lt 2) { Start-Sleep 5 }
+          }
+          "HOLD_UNTIL=$([DateTimeOffset]::UtcNow.AddSeconds([int]$env:HOLD_SECONDS).ToUnixTimeSeconds())" | Out-File -Append $env:GITHUB_ENV
+          $ssh = "C:\Windows\System32\OpenSSH\ssh.exe"
+          $code = 0
+          foreach ($t in @(@{ name = "mac"; id = $env:ID_MAC }, @{ name = "linux"; id = $env:ID_LINUX })) {
+            if (-not $up.ContainsKey($t.name)) { Write-Host "FAIL PC to $($t.name): never online"; $code = 1; continue }
+            $log = "logs\to-$($t.name).log"
+            target\release\glide-cli.exe --relay $env:RELAY --id $t.id --password $env:PW --seconds 6 --state "cli-$($t.name)" `
+              --min-frames 3 --resolution 1280x800 *> $log
+            Get-Content $log | Select-String "codec|decoder|summary|stats|latency|RESULT" | ForEach-Object { "  $($_.Line)" }
+            if (Select-String -Path $log -Pattern "RESULT: OK" -Quiet) { Write-Host "ok   PC to $($t.name): picture" } else { Write-Host "FAIL PC to $($t.name): picture"; Get-Content $log -Tail 30; $code = 1 }
+            @(
+              "Host $($t.name)"
+              "  ProxyCommand $PWD\target\release\glide-cli.exe --relay $env:RELAY --state $PWD\cli-$($t.name) --ssh-proxy $($t.id)"
+              "  HostKeyAlias glide-$($t.id)"
+              "  UserKnownHostsFile $("$PWD\known_hosts".Replace("\", "/"))"
+              "  StrictHostKeyChecking accept-new"
+              "  BatchMode yes"
+            ) | Out-File -Encoding ascii "ssh_config_$($t.name)"
+            $out = (& $ssh -F "ssh_config_$($t.name)" $t.name 'echo glide-ssh-ok; uname -s' 2>&1 | Out-String)
+            if ($out -match "glide-ssh-ok") { Write-Host "ok   PC to $($t.name): ssh ($(($out -split "`n")[1].Trim()))" } else { Write-Host "FAIL PC to $($t.name): ssh"; $out; $code = 1 }
+          }
+          exit $code
+
+      - name: Stay up for the others
+        if: always()
+        run: |
+          if ($env:HOLD_UNTIL) { $wait = [int64]$env:HOLD_UNTIL - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($wait -gt 0) { Start-Sleep $wait } }
+          Get-ChildItem C:\ProgramData\Glide\logs | Sort-Object LastWriteTime | Select-Object -Last 2 | ForEach-Object {
+            Select-String -Path $_.FullName -Pattern "session|paired|encoder|ssh|error|warn" | Select-Object -Last 60 | ForEach-Object { $_.Line }
+          }
+
+  mac:
+    name: Mac
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - name: Hide the relay and the password in the logs
+        run: |
+          # From the event, not the script: a step's script is shown in its log.
+          PW=$(python3 -c 'import json, os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["password"])')
+          echo "::add-mask::$PW"
+          echo "PW=$PW" >> "$GITHUB_ENV"
+          if [ -n "$RELAY" ]; then
+            h=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.urlparse(sys.argv[1]).hostname)' "$RELAY")
+            echo "::add-mask::$h"
+            p=${h#*.}; [ "$p" != "$h" ] && case "$p" in *.*) echo "::add-mask::$p" ;; esac
+          fi
+          b=$((BASE_ID - 100000000))
+          echo "ID_PC=$(( (b + 0) % 900000000 + 100000000 ))" >> "$GITHUB_ENV"
+          echo "ID_MAC=$(( (b + 1) % 900000000 + 100000000 ))" >> "$GITHUB_ENV"
+          echo "ID_LINUX=$(( (b + 2) % 900000000 + 100000000 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        run: |
+          cargo build --release -p glide-host
+          cargo build --release -p glide-client --features cli
+
+      - name: Allow screen recording and input for the host
+        run: |
+          GLIDE="$PWD/target/release/glide"
+          NOW=$(date +%s)
+          row() { echo "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('$1', '$GLIDE', 1, 2, 4, 1, 0, $NOW);"; }
+          SYS="/Library/Application Support/com.apple.TCC/TCC.db"
+          USR="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          for s in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
+            sudo sqlite3 "$SYS" "$(row $s)" || echo "can't write the system TCC database ($s)"
+          done
+          for s in kTCCServicePostEvent kTCCServiceSystemPolicyDownloadsFolder; do
+            sqlite3 "$USR" "$(row $s)" || echo "can't write the user TCC database ($s)"
+          done
+          defaults write "$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist" "$GLIDE" -date "3024-01-01 00:00:00 +0000"
+          killall cfprefsd || true
+          sudo killall tccd || true
+
+      - name: Share this Mac
+        run: |
+          mkdir -p logs
+          open -a TextEdit
+          printf '{"host_id":"%s"}' "$ID_MAC" > host.json
+          nohup target/release/glide --console --config host.json --relay "$RELAY" --password "$PW" > logs/host.log 2>&1 &
+          for i in $(seq 60); do
+            curl -fs "$RELAY/v1/h/$ID_MAC/status" | grep -q '"online":true' && { echo "Mac online"; exit 0; }
+            sleep 2
+          done
+          tail -20 logs/host.log
+          echo "FAIL: the Mac isn't online"
+          exit 1
+
+      - name: Connect to the PC and Linux
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          relay, want = os.environ["RELAY"], {"pc": os.environ["ID_PC"], "linux": os.environ["ID_LINUX"]}
+          up, deadline = set(), time.time() + 30 * 60
+          while time.time() < deadline and len(up) < len(want):
+              for name, id in want.items():
+                  if name in up:
+                      continue
+                  try:
+                      if json.load(urllib.request.urlopen(f"{relay}/v1/h/{id}/status", timeout=10)).get("online"):
+                          up.add(name); print(f"{name} is online", flush=True)
+                  except Exception:
+                      pass
+              time.sleep(5)
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"HOLD_UNTIL={int(time.time()) + int(os.environ['HOLD_SECONDS'])}\n")
+              f.write(f"UP={' '.join(sorted(up))}\n")
+          PY
+          code=0
+          for t in pc linux; do
+            id=$([ $t = pc ] && echo "$ID_PC" || echo "$ID_LINUX")
+            case " $UP " in *" $t "*) ;; *) echo "FAIL Mac to $t: never online"; code=1; continue ;; esac
+            target/release/glide-cli --relay "$RELAY" --id "$id" --password "$PW" --seconds 6 --state "cli-$t" \
+              --min-frames 3 --resolution 1280x800 > "logs/to-$t.log" 2>&1 || true
+            grep -E "codec|decoder|summary|stats|latency|RESULT" "logs/to-$t.log" | sed 's/^/  /'
+            if grep -q "RESULT: OK" "logs/to-$t.log"; then echo "ok   Mac to $t: picture"; else echo "FAIL Mac to $t: picture"; tail -30 "logs/to-$t.log"; code=1; fi
+            out=$(ssh -o ProxyCommand="$PWD/target/release/glide-cli --relay $RELAY --state $PWD/cli-$t --ssh-proxy $id" \
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR x 'echo glide-ssh-ok' 2>&1 || true)
+            case "$out" in *glide-ssh-ok*) echo "ok   Mac to $t: ssh" ;; *) echo "FAIL Mac to $t: ssh"; echo "$out" | tail -5; code=1 ;; esac
+          done
+          exit $code
+
+      - name: Stay up for the others
+        if: always()
+        run: |
+          if [ -n "${HOLD_UNTIL:-}" ]; then wait=$((HOLD_UNTIL - $(date +%s))); [ $wait -gt 0 ] && sleep $wait; fi
+          grep -E "session|paired|encoder|ssh|error|warn" logs/host.log | tail -60 || true
+
+  linux:
+    name: Linux server (headless GNOME)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Hide the relay and the password in the logs
+        run: |
+          # From the event, not the script: a step's script is shown in its log.
+          PW=$(python3 -c 'import json, os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["password"])')
+          echo "::add-mask::$PW"
+          echo "PW=$PW" >> "$GITHUB_ENV"
+          if [ -n "$RELAY" ]; then
+            h=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.urlparse(sys.argv[1]).hostname)' "$RELAY")
+            echo "::add-mask::$h"
+            p=${h#*.}; [ "$p" != "$h" ] && case "$p" in *.*) echo "::add-mask::$p" ;; esac
+          fi
+          b=$((BASE_ID - 100000000))
+          echo "ID_PC=$(( (b + 0) % 900000000 + 100000000 ))" >> "$GITHUB_ENV"
+          echo "ID_MAC=$(( (b + 1) % 900000000 + 100000000 ))" >> "$GITHUB_ENV"
+          echo "ID_LINUX=$(( (b + 2) % 900000000 + 100000000 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Install GNOME Shell, PipeWire and GStreamer
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            gnome-shell xwayland dbus-user-session dconf-service dconf-gsettings-backend dconf-cli \
+            libegl-mesa0 libgl1-mesa-dri libgbm1 \
+            pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gvfs gvfs-backends gvfs-daemons libglib2.0-bin openssh-client adwaita-icon-theme
+
+      - name: Build
+        run: |
+          cargo build --release -p glide-host
+          cargo build --release -p glide-client --features cli
+
+      - name: Share this computer
+        run: |
+          mkdir -p logs
+          uid=$(id -u)
+          sudo loginctl enable-linger "$USER"
+          for i in $(seq 30); do [ -S "/run/user/$uid/systemd/private" ] && break; sleep 1; done
+          export XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          systemctl --user daemon-reload
+          systemctl --user start dbus.socket
+          for i in $(seq 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          systemctl --user start pipewire.socket pipewire-pulse.socket
+          systemctl --user start pipewire.service wireplumber.service pipewire-pulse.service
+          glide=~/.local/lib/glide/glide
+          mkdir -p ~/.local/lib/glide ~/.config/systemd/user ~/.config/glide
+          cp target/release/glide "$glide"
+          printf '{"host_id":"%s"}' "$ID_LINUX" > ~/.config/glide/host.json
+          cp linux/glide-host.service ~/.config/systemd/user/
+          systemctl --user daemon-reload
+          systemctl --user enable --now glide-host.service
+          for i in $(seq 30); do "$glide" --status > /dev/null 2>&1 && break; sleep 1; done
+          printf '%s\n' "$PW" | "$glide" --set-password
+          for i in $(seq 90); do
+            curl -fs "$RELAY/v1/h/$ID_LINUX/status" | grep -q '"online":true' && { echo "Linux online"; exit 0; }
+            sleep 2
+          done
+          "$glide" --status || true
+          echo "FAIL: Linux isn't online"
+          exit 1
+
+      - name: Connect to the PC and the Mac
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          relay, want = os.environ["RELAY"], {"pc": os.environ["ID_PC"], "mac": os.environ["ID_MAC"]}
+          up, deadline = set(), time.time() + 30 * 60
+          while time.time() < deadline and len(up) < len(want):
+              for name, id in want.items():
+                  if name in up:
+                      continue
+                  try:
+                      if json.load(urllib.request.urlopen(f"{relay}/v1/h/{id}/status", timeout=10)).get("online"):
+                          up.add(name); print(f"{name} is online", flush=True)
+                  except Exception:
+                      pass
+              time.sleep(5)
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"HOLD_UNTIL={int(time.time()) + int(os.environ['HOLD_SECONDS'])}\n")
+              f.write(f"UP={' '.join(sorted(up))}\n")
+          PY
+          code=0
+          for t in pc mac; do
+            id=$([ $t = pc ] && echo "$ID_PC" || echo "$ID_MAC")
+            case " $UP " in *" $t "*) ;; *) echo "FAIL Linux to $t: never online"; code=1; continue ;; esac
+            target/release/glide-cli --relay "$RELAY" --id "$id" --password "$PW" --seconds 6 --state "cli-$t" \
+              --min-frames 3 --resolution 1280x800 > "logs/to-$t.log" 2>&1 || true
+            grep -E "codec|decoder|summary|stats|latency|RESULT" "logs/to-$t.log" | sed 's/^/  /'
+            if grep -q "RESULT: OK" "logs/to-$t.log"; then echo "ok   Linux to $t: picture"; else echo "FAIL Linux to $t: picture"; tail -30 "logs/to-$t.log"; code=1; fi
+            out=$(ssh -o ProxyCommand="$PWD/target/release/glide-cli --relay $RELAY --state $PWD/cli-$t --ssh-proxy $id" \
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR x 'echo glide-ssh-ok' 2>&1 || true)
+            case "$out" in *glide-ssh-ok*) echo "ok   Linux to $t: ssh" ;; *) echo "FAIL Linux to $t: ssh"; echo "$out" | tail -5; code=1 ;; esac
+          done
+          exit $code
+
+      - name: Stay up for the others
+        if: always()
+        run: |
+          if [ -n "${HOLD_UNTIL:-}" ]; then wait=$((HOLD_UNTIL - $(date +%s))); [ $wait -gt 0 ] && sleep $wait; fi
+          journalctl --user -u glide-host.service --no-pager 2>/dev/null | grep -E "session|paired|encoder|ssh|error|warn" | tail -60 || true
+          ls ~/.local/state/glide 2>/dev/null && tail -n 60 ~/.local/state/glide/* 2>/dev/null | grep -E "session|paired|encoder|ssh|error|warn" || true

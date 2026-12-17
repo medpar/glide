@@ -268,9 +268,64 @@ is on the PC's network and the PC's firmware allows it.
 A PC older than 1.1.0 can't read the tunnel messages, so the Mac checks
 `HostInfo.version` first and says the PC needs to update.
 
+## Other systems
+
+The Windows host and the Mac app above are where Glide started. Every other combination
+uses the same protocol, relay, pairing, pacing and refinement; only what touches the system
+differs.
+
+**Sharing a Mac.** Glide.app carries Glide Host (`Contents/Library/LoginItems/Glide
+Host.app`), whose executable is the host from `crates/glide-host` built for arm64. Settings ›
+Sharing registers `Contents/Library/LaunchAgents/io.github.medpar.glide.host.plist` with
+`SMAppService.agent`; launchd runs `glide-host --service` in the user's session and restarts
+it if it exits. ScreenCaptureKit captures one screen, scaled on the GPU to the viewer's
+window (a Mac has no virtual monitor of any size) and without the pointer, which goes as a
+shape as on Windows. VideoToolbox encodes the IOSurfaces as they are, with its low-latency
+rate control; input goes in as Quartz events at the HID tap, and the sound comes from
+ScreenCaptureKit too. The app and the service talk over
+`~/Library/Application Support/Glide/Host/control.sock`, one JSON line each way, as
+`glide-host --status` does. When Sparkle replaces Glide.app, the helper notices that its
+executable changed and exits once no session is open, and launchd starts the new one. It is
+signed with the hardened runtime under Glide's identity, so its Screen Recording and
+Accessibility permissions survive updates.
+
+**Sharing Linux.** `glide --service` runs as a systemd user service (`glide-host.service`)
+and uses GNOME's own remote desktop interfaces: Mutter's ScreenCast and RemoteDesktop over
+D-Bus, with frames over PipeWire, which GNOME grants the user's own programs without asking.
+Frames carry their damage, so only what changed is converted; the GPU encodes through
+GStreamer and VA-API, else OpenH264. With nobody signed in at the computer (a server, a VM),
+the service starts `gnome-shell --headless` itself and gives each viewer a virtual monitor of
+its window's exact size. GNOME shows no pointer there (it has no pointing device), so the host
+sends viewers a plain arrow until GNOME sends a picture of its own. An encoder that ignores
+keyframe requests (x264enc) gets a new pipeline for each one, whose first picture is a
+keyframe. The sound is the default output's monitor, through PipeWire. The
+download is one tarball with the host and the app; `install.sh` puts them in `~/.local`, and
+a `relay-url` file beside them names the relay, so the binaries GitHub builds carry no
+address.
+
+**The other viewers** are native too, on glide-client, the Rust session core the Mac app uses:
+
+* Glide Connect (Windows): a WinUI 3 app (`windows/`) for the list of PCs and the windows,
+  and `glide_native.dll` (`crates/glide-native`) for everything on the hot path: Media
+  Foundation decoding on the GPU into a flip-model composition swap chain with one frame of
+  latency, WASAPI sound, the clipboard and the keyboard. No frame, sample or key press passes
+  through managed code.
+* Glide for Linux (`crates/glide-linux`): GTK 4 and libadwaita. VA-API decodes into DMA-BUF
+  textures that GNOME can scan out directly; GStreamer or OpenH264 decode in software
+  otherwise.
+* Glide for iPhone and iPad (`ios/`): VideoToolbox into a CAMetalLayer, on its own thread;
+  zooming and panning resample the PC's own pixels. Fingers drive the pointer like a trackpad
+  or touch the screen directly, and hardware keyboards and an iPad's mouse work as on a
+  computer.
+
+Keys travel as PC scancodes everywhere (`glide_core::keys` maps each system's key codes), and
+`HostInfo.os` tells a viewer what it is driving (`glide_core::Platform`): a Mac gets ⌘
+shortcuts as they are, and Ctrl+Alt+Del and the Windows sign-in exist only for Windows.
+
 ## Updates
 
-`scripts/release.sh x.y.z` builds both apps, signs them and publishes on the relay:
+`scripts/release.sh x.y.z` builds every app, signs them and publishes on the relay (GitHub
+builds the Linux apps and Glide Connect's app, `release-artifacts.yml`):
 
 * `update/windows.json`: version, SHA-256 and an Ed25519 signature. The service checks
   90 s after it starts and then every 15 minutes, downloads, verifies, waits until
@@ -279,13 +334,17 @@ A PC older than 1.1.0 can't read the tunnel messages, so the Mac checks
 * `update/appcast.xml`: a Sparkle feed signed with the same key (EdDSA). The Mac app
   checks every hour, downloads updates silently and installs them when Glide is idle
   in the background, or when it quits.
+* `update/windows-client.json` and `update/linux-<arch>.json`: signed manifests of the
+  same kind as the PC's (`glide_core::update`). Glide Connect installs an update when it
+  quits. On Linux the sharing service checks as the PC does and runs the new tarball's
+  `install.sh --update`; the app runs `glide --self-update` when sharing is off.
 
 The Mac app is signed with a self-signed certificate kept in a dedicated keychain, so
 its code identity stays the same from one release to the next.
 
 The relay's address isn't in the repository. Builds take it from `GLIDE_RELAY_URL`
 (`https://relay.invalid` without it); `scripts/release.sh` reads it from the release
-secrets and checks that both apps and the update feed have it before publishing.
+secrets and checks that every app and the update feed have it before publishing.
 
 ## Repository
 
@@ -293,8 +352,14 @@ secrets and checks that both apps and the update feed have it before publishing.
 | --- | --- |
 | `crates/glide-core` | protocol, crypto, relay client, sessions, QUIC, audio codec |
 | `crates/glide-client` | client library with a C API (`include/glide.h`) and `glide-cli` |
-| `crates/glide-host` | Windows host; also a synthetic test host on any OS |
+| `crates/glide-host` | the host: Windows (`src/win`), Mac (`src/mac`), Linux (`src/linux`), and a synthetic test host on any OS |
+| `crates/glide-native` | `glide_native.dll`, Glide Connect's native half |
+| `crates/glide-winsetup` | `GlideConnectSetup.exe` |
+| `crates/glide-linux` | Glide for Linux (GTK 4) |
 | `crates/glide-camera` | Glide Camera, the virtual camera's media source (a Windows DLL) |
 | `crates/glide-tools` | `glide-release`: signing keys and update manifests |
-| `mac/` | Mac app (XcodeGen project) |
+| `mac/` | Mac app with Glide Host (XcodeGen project) |
+| `windows/` | Glide Connect's WinUI 3 app |
+| `ios/` | iPhone and iPad app (XcodeGen project) |
+| `linux/` | Linux installer, desktop file, icons and the sharing service's unit |
 | `server/` | Cloudflare Worker: relay, download page, update files |

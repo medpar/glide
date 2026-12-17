@@ -3,35 +3,44 @@
 Notes for AI coding agents working on Glide. People should start with [README.md](README.md)
 and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-Glide is a remote desktop from a Mac to a Windows 11 PC, for networks where RDP can't get
-through. The Mac app looks and behaves like Microsoft's Windows App for Mac. The network side
-works like AnyDesk: both ends dial out to a Cloudflare relay on port 443 and switch to a direct
-QUIC path when the network allows it. In order of priority:
+Glide is a remote desktop between Macs, Windows PCs and Linux computers, and from an iPhone or
+iPad, for networks where RDP can't get through. It started as Mac to Windows 11, still its
+most used path: that path's code (the Windows host in `crates/glide-host/src/win`, the Mac
+app, Glide Camera, the wire protocol) changes only to fix a bug there. The Mac app looks and
+behaves like Microsoft's Windows App for Mac; each other app is native to its system. The
+network side works like AnyDesk: both ends dial out to a Cloudflare relay on port 443 and switch
+to a direct QUIC path when the network allows it. In order of priority:
 
-1. Nobody loses access to their PC: no update or crash may leave it unreachable.
+1. Nobody loses access to their computer: no update or crash may leave it unreachable.
 2. Low latency and smooth motion.
 3. A sharp picture.
-4. A minimal, native Mac UI.
+4. A minimal, native UI on every system.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `crates/glide-core` | Protocol, crypto (Noise, SPAKE2), relay client, sessions, QUIC, audio |
-| `crates/glide-client` | Client library with a C API for the Mac app; `glide-cli`, a headless test client |
-| `crates/glide-host` | `glide.exe`, the Windows service; Windows code is in `src/win`, plus a synthetic host for any OS |
+| `crates/glide-client` | Client library with a C API for the Mac, iPhone and Windows apps; `glide-cli`, a headless test client |
+| `crates/glide-host` | The host: `glide.exe`, the Windows service (`src/win`); Glide Host on the Mac (`src/mac`); the Linux user service (`src/linux`); a synthetic host for any OS |
 | `crates/glide-host/driver` | Virtual Display Driver binaries (VirtualDrivers/Virtual-Display-Driver, MIT) |
 | `crates/glide-camera` | Glide Camera, the Windows 11 virtual camera's media source (a DLL that `glide-host`'s build.rs builds and glide.exe carries) |
 | `crates/glide-tools` | `glide-release`: signing keys, update manifests, opening health reports |
-| `mac/` | SwiftUI/AppKit app. `mac/project.yml` generates the Xcode project |
+| `crates/glide-native` | `glide_native.dll`, Glide Connect's native half: decoding, drawing, sound, clipboard, keyboard |
+| `crates/glide-winsetup` | `GlideConnectSetup.exe`: installs, updates and uninstalls Glide Connect for one user |
+| `crates/glide-linux` | Glide for Linux, the GTK 4 and libadwaita app |
+| `mac/` | SwiftUI/AppKit app, with Glide Host inside. `mac/project.yml` generates the Xcode project |
+| `ios/` | The iPhone and iPad app. `ios/project.yml` generates its Xcode project |
+| `windows/` | Glide Connect, the WinUI 3 app for Windows (C#, compiled ahead of time) |
+| `linux/` | `install.sh`, the desktop file, icons and `glide-host.service` for the Linux tarball |
 | `server/` | Cloudflare Worker: relay (Durable Object `HostRoom`), download page, update files |
-| `scripts/` | `release.sh`, `fetch-sparkle.sh`, `signing-setup.sh`, `make-icon.swift` |
-| `.github/workflows` | Tests on real Windows and Mac machines (see below) |
+| `scripts/` | `release.sh`, `fetch-sparkle.sh`, `signing-setup.sh`, `make-icon.swift`, `package-linux.sh`, `package-windows-client.sh`, `ios-install.sh` |
+| `.github/workflows` | Tests on real Windows, Mac and Linux machines (see below) |
 
 ## Build and test
 
 ```bash
-cargo test -p glide-core -p glide-host                            # Rust tests (Windows code is skipped on macOS)
+cargo test -p glide-core -p glide-host                            # Rust tests (Windows and Linux code is skipped on macOS)
 cargo xwin check -p glide-host --target x86_64-pc-windows-msvc    # type-check the Windows host from the Mac
 cargo build --release -p glide-client --features cli              # target/release/glide-cli
 cd server && npm ci && npm run typecheck                          # relay
@@ -74,6 +83,19 @@ xcodebuild -quiet -project mac/Glide.xcodeproj -scheme Glide -configuration Rele
 
 Build it, but don't run it on a Mac where Glide is installed (see Hard rules).
 
+The other apps:
+
+```bash
+(cd ios && xcodegen generate)                    # iPhone and iPad; commit ios/GlideMobile.xcodeproj too
+xcodebuild -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -destination 'generic/platform=iOS Simulator' build
+scripts/ios-install.sh                           # signed with the Apple ID in Xcode, onto the connected iPhone
+cargo xwin check -p glide-native -p glide-winsetup --target x86_64-pc-windows-msvc   # Glide Connect's Rust half
+```
+
+The Linux host and app, and Glide Connect's C# app, only build on their own systems: their
+workflows (below) are where they compile and run. The Mac can't type-check Linux code (ring and
+OpenH264 need a Linux C toolchain).
+
 ## Testing on real machines (GitHub Actions)
 
 GitHub runners stand in for a real PC and Mac.
@@ -84,6 +106,13 @@ GitHub runners stand in for a real PC and Mac.
 | `pc-check.yml` | on demand | the published release and this commit over the production relay: input-to-picture latency, scrolling at 60 and 120 fps, the virtual display (fit, resize, unlock), the health report |
 | `e2e.yml` | on demand (`id`, `password`, `from`, `expect`, `minutes`) | a PC starts on an older release and must update itself; a Mac runner builds this commit's app, connects full screen and in a resized window, and measures latency |
 | `mac-ui.yml` | on demand | screenshots of every window, light and dark, with sample PCs; `ssh` through the app to a synthetic PC |
+| `mac-host.yml` | pushes to `main` that touch the host or the core | the Mac host on macOS 15 and 26: capture, input-to-picture, pointer, clipboard, sound, SSH, files, the lock screen |
+| `linux-host.yml` | pushes to `main` that touch `crates/` or `linux/` | the Linux host on a server without a monitor (headless GNOME Shell): picture, input-to-picture, sound, clipboard, resizing, SSH, files, the GStreamer encoder path, updates |
+| `linux-client.yml` | pushes to `main` that touch `crates/` or `linux/` | Glide for Linux on x86-64 and ARM64: sessions, screenshots, the tarball and `install.sh` |
+| `windows-client.yml` | pushes to `main` that touch Glide Connect | Glide Connect: the setup, sessions with a synthetic and a real host, an update, uninstalling |
+| `ios.yml` | pushes to `main` that touch `ios/` | unit tests, then UI tests on iPhone and iPad simulators against a synthetic host |
+| `cross.yml` | on demand (`id`, `password`) | a PC, a Mac and a Linux server, each reaching the other two over the production relay: picture and SSH |
+| `release-artifacts.yml` | from `release.sh` | the Linux binaries and Glide Connect's app for a release |
 
 ```bash
 ID=$(python3 -c "import secrets; print(secrets.randbelow(9 * 10**8) + 10**8)")
@@ -101,8 +130,8 @@ gh run download <run-id>    # artifacts: pc-logs, mac-shots (last-session-fullsc
   and turns away any other PC with 403.
 - Job logs can only be read once the job has ended:
   `gh api repos/medpar/glide/actions/jobs/<job-id>/logs`.
-- Windows runners have no GPU, so only the software encoder (OpenH264) runs there and the
-  hardware encoder can't be tested. They also have test signing on and Secure Boot off. The
+- Windows and Linux runners have no GPU, so only the software encoder (OpenH264) runs there and
+  the hardware encoder can't be tested (`linux-host.yml` runs the GStreamer path with x264enc). They also have test signing on and Secure Boot off. The
   macOS runner's screen is 1024×768.
 - `glide.exe` is a GUI-subsystem program: in PowerShell, pipe it (`| Out-Host`), or the call
   returns before it has finished.
@@ -114,34 +143,43 @@ gh run download <run-id>    # artifacts: pc-logs, mac-shots (last-session-fullsc
 `scripts/release.sh X.Y.Z` runs on the release Mac. It:
 
 - bumps the versions;
+- starts `release-artifacts.yml` on GitHub, which builds the Linux binaries and Glide
+  Connect's app from `main` as pushed (so push first);
 - runs the `glide-core` tests;
-- cross-builds `glide.exe`, then builds and signs the Mac app, both against the relay in
-  `Glide Release/relay-url`, and checks that both have it built in;
+- cross-builds `glide.exe`, then builds and signs the Mac app with Glide Host inside, all
+  against the relay in `Glide Release/relay-url`, and checks that they have it built in;
+- packs the Linux tarballs with a `relay-url` file (GitHub's binaries carry no relay) and
+  Glide Connect's setup with a `glide_native.dll` built here for the relay;
+- checks every download is at most 25 MiB, the most the relay serves as one file;
 - signs the update manifests and deploys the relay;
 - checks that the live manifests show the new version;
 - commits `Release X.Y.Z`, tags `vX.Y.Z` and pushes.
 
 `GLIDE_COMMIT_TRAILER` adds a trailer to that commit. The script needs the secrets in
 `~/Library/Application Support/Glide Release` (keys, signing keychain, `signing-identity` and
-`relay-url`), plus `cargo-xwin`, `xcodegen` and a wrangler login.
+`relay-url`), plus `cargo-xwin`, `xcodegen`, a wrangler login and a `gh` login. The iPhone app
+isn't in a release: `scripts/ios-install.sh` builds it for the relay and installs it.
 
 A release reaches every installed copy within minutes, so release only when asked:
 
 - The PC checks 90 s after the service starts, then every 15 minutes. It installs only when no
   session or SSH connection is open, so one left open keeps it on the old version.
 - The Mac checks every hour and installs when Glide is idle in the background or quits.
+- A Linux computer's sharing service checks like the PC, and runs the new tarball's
+  `install.sh --update`. Glide Connect installs an update when it quits.
 
 ## Mixed versions
 
-The Mac and the PC update separately. Every release has to work with older versions on the
-other end.
+Every app updates separately. Every release has to work with older versions on the other end.
 
 - **Wire protocol** (`crates/glide-core/src/proto.rs`). It is encoded with postcard, which
   doesn't describe its own fields.
   - Never change, reorder or remove existing `Msg` variants or their fields. That includes the
     structs they carry, such as `StartParams` and `HostInfo`.
   - Add new variants only at the end. Send them only to a peer whose version understands them:
-    the PC's is in `HostInfo.version`, the Mac's in `Hello.version`.
+    the host's is in `HostInfo.version`, the viewer's in `Hello.version`. What the host is
+    (`HostInfo.os`, read with `glide_core::Platform`) decides what a viewer offers: Ctrl+Alt+Del,
+    Unlock PC and the Windows sign-in only for Windows.
   - An older peer can't decode a new variant. A reliable message it can't decode blocks every
     later control message for the rest of the session (`Reorder` in `session.rs`).
   - Bump `PROTO_VERSION` only for a deliberate break. Peers on different protocol versions

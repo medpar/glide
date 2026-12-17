@@ -1,0 +1,79 @@
+name: release-artifacts
+
+# The parts of a release that only build on Linux and Windows: the Linux
+# tarballs and Glide Connect's app (its WinUI shell). scripts/release.sh runs
+# this for the version it is releasing, downloads the results and finishes
+# them with what stays off GitHub: the relay's address (a relay-url file in
+# each tarball) and glide_native.dll built for it. Nothing here knows the
+# relay, and the artifacts are deleted after a day.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version being released (1.4.0)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # glide_core::VERSION, before release.sh has committed the new version.
+  GLIDE_VERSION: ${{ inputs.version }}
+
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: |
+          cargo build --release -p glide-linux -p glide-host
+          # Line tables stay in the release profile for Windows' crash reports;
+          # on Linux they would only make the download bigger.
+          strip target/release/glide target/release/glide-linux
+          mkdir -p out
+          cp target/release/glide target/release/glide-linux out/
+          ./out/glide --version
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: out/
+          retention-days: 1
+
+  windows-client:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the app
+        run: |
+          dotnet publish windows\GlideConnect\GlideConnect.csproj -c Release -r win-x64 -p:Platform=x64 -o app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "{0:N1} MiB in {1} files" -f ((Get-ChildItem app -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), (Get-ChildItem app -Recurse -File).Count
+          python -c "import shutil; shutil.make_archive('GlideConnect-app', 'zip', 'app')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glide-connect-app
+          path: GlideConnect-app.zip
+          retention-days: 1

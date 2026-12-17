@@ -5,7 +5,7 @@
 <h1 align="center">Glide</h1>
 
 <p align="center">
-  A fast remote desktop from your Mac to your Windows PC.<br>
+  A fast remote desktop between your Macs, Windows PCs and Linux computers, and from your iPhone.<br>
   As simple as Windows App, and it gets through firewalls and proxies.
 </p>
 
@@ -16,12 +16,21 @@
   </picture>
 </p>
 
-On the PC, Glide is a small Windows service that dials out over HTTPS to a relay you host
-on Cloudflare. The Mac dials the same relay, and once the two have met they switch to a
-direct QUIC connection whenever the network allows it. Nothing on the PC waits for incoming
-connections: no open ports, no VPN, no RDP.
+On the computer you share, Glide is a small service that dials out over HTTPS to a relay
+you host on Cloudflare. The computer you're at dials the same relay, and once the two have
+met they switch to a direct QUIC connection whenever the network allows it. Nothing waits for
+incoming connections: no open ports, no VPN, no RDP.
 
 ## What it does
+
+- **Every combination.** Share a Windows PC, a Mac, or a Linux computer (GNOME on Wayland, or
+  a server or VM with no screen at all), and reach it from a Mac, a PC (Glide Connect), Linux
+  or an iPhone or iPad. Each app is native to its system: SwiftUI and Metal on Apple devices,
+  WinUI 3 and Direct3D 11 on Windows, GTK 4 and libadwaita on Linux. Every host encodes on its
+  GPU (VideoToolbox, Media Foundation, VA-API) and every viewer decodes on its own.
+- **On your iPhone.** Use the screen as a trackpad or touch the PC directly, pinch to zoom
+  into any part of it, type with the keyboard bar's Esc, Tab and modifier keys, or plug in
+  a keyboard and mouse. Sound and the clipboard come along.
 
 - **Native on the Mac.** SwiftUI and AppKit, hardware video decoding drawn with Metal, and
   the PC's pointer shown as the Mac's own, so pointing never lags.
@@ -53,7 +62,7 @@ connections: no open ports, no VPN, no RDP.
   SSH work too.
 - **End-to-end encrypted.** The relay only ever sees ciphertext (Noise). A Mac pairs once with
   the PC's password (SPAKE2); after that the keys are pinned and it reconnects without asking.
-- **Updates itself.** Both apps install signed updates on their own.
+- **Updates itself.** Every app installs signed updates on its own.
 
 <p align="center">
   <picture>
@@ -66,9 +75,9 @@ connections: no open ports, no VPN, no RDP.
 
 ```mermaid
 flowchart LR
-    mac["Mac<br>Glide.app"] <-- "WebSocket, port 443" --> relay["Relay<br>Cloudflare Worker"]
-    relay <-- "WebSocket, port 443" --> pc["Windows PC<br>glide.exe service"]
-    mac <-. "direct QUIC when possible" .-> pc
+    viewer["Mac, PC, Linux or iPhone<br>Glide"] <-- "WebSocket, port 443" --> relay["Relay<br>Cloudflare Worker"]
+    relay <-- "WebSocket, port 443" --> host["PC, Mac or Linux<br>sharing service"]
+    viewer <-. "direct QUIC when possible" .-> host
 ```
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) follows a frame from the PC's screen to the
@@ -76,11 +85,19 @@ Mac's, and a key press the other way.
 
 ## Use
 
-1. On the PC, run `GlideSetup.exe` as an administrator and choose a password. Glide shows a
+1. On the computer you want to reach, turn on sharing and choose a password. Glide shows a
    9-digit ID.
-2. On the Mac, open Glide, click **+**, enter the ID and connect. The password is asked once.
-3. Optionally, save your Windows PIN or password under **Windows sign-in** in the PC's
-   settings, so Glide can unlock the PC for you.
+   - **Windows:** run `GlideSetup.exe` as an administrator.
+   - **Mac:** open Glide › Settings › Sharing and turn on **Share this Mac**. Glide Host, a
+     helper inside Glide, runs in the background; macOS asks once to let it record the screen
+     and control the Mac.
+   - **Linux:** unpack the download and run `glide/install.sh`, then turn on sharing in Glide ›
+     Preferences › Sharing. On a server or VM: `glide --set-password`, then `systemctl --user
+     enable --now glide-host.service` and `sudo loginctl enable-linger $USER`.
+2. On the computer you're at, open Glide (Glide Connect on Windows), add the ID and connect.
+   The password is asked once.
+3. Optionally, save your Windows PIN or password under **Windows sign-in** in a PC's settings,
+   so Glide can unlock the PC for you.
 4. For SSH, run `ssh <name>` in Terminal, where `<name>` is the PC's name in Glide (**Copy SSH
    Command** in the PC's menu gives it). Someone must be signed in to Windows; a locked PC is
    fine.
@@ -90,7 +107,9 @@ Glide installs a Microsoft-signed virtual audio cable (and also works with VB-CA
 Audio Cable when already installed), makes it the PC's default microphone while you're connected,
 and registers "Glide Camera". Mac folders use Windows' WebClient service, which Glide turns on.
 
-Glide needs a Mac with Apple silicon and macOS 14 or later, and a Windows 11 PC.
+Glide needs a Mac with Apple silicon and macOS 14 or later; a Windows 11 PC to share it
+(Glide Connect runs on Windows 10 and 11, 64-bit); GNOME 46 or later on Wayland for Linux
+(Ubuntu 24.04, Fedora 40, Debian 13 or later; x86-64 or ARM64); and iOS or iPadOS 17 or later.
 
 ## Build your own
 
@@ -105,12 +124,15 @@ cargo xwin build --release -p glide-host --target x86_64-pc-windows-msvc   # gli
 scripts/fetch-sparkle.sh && (cd mac && xcodegen generate)
 xcodebuild -project mac/Glide.xcodeproj -scheme Glide -configuration Release \
   -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO GLIDE_RELAY_URL="$GLIDE_RELAY_URL" build
+scripts/ios-install.sh       # the iPhone app, signed with your Apple ID, onto the connected iPhone
 ```
 
-Without `GLIDE_RELAY_URL`, builds point at `https://relay.invalid`. `scripts/release.sh`
-does all of this, signs both apps and publishes them with their update manifests on the
-relay; its signing keys live outside the repository, and `GLIDE_UPDATE_KEY` and
-`SUPublicEDKey` in `mac/Glide/Resources/Info.plist` are where your own would go.
+Without `GLIDE_RELAY_URL`, builds point at `https://relay.invalid`; Linux builds also read
+the relay from a `relay-url` file next to them. `scripts/release.sh` does all of this, has
+GitHub build the Linux apps and Glide Connect (`release-artifacts.yml`), signs everything and
+publishes it with the update manifests on the relay. Its signing keys live outside the
+repository, and `GLIDE_UPDATE_KEY` and `SUPublicEDKey` in `mac/Glide/Resources/Info.plist`
+are where your own would go.
 
 ## Develop
 
@@ -122,10 +144,10 @@ cargo run -p glide-host -- --console --synthetic --config /tmp/glide-host.json \
 ```
 
 The synthetic host runs on any OS: it streams a test pattern and echoes input, so a whole
-session works on one machine. GitHub Actions tests the rest on real machines: on every push,
-the Windows host (screen capture, the installed service, clipboard, SSH, the lock screen and
-an automatic update); on demand, every window of the Mac app and full sessions between a Mac
-and a PC. [AGENTS.md](AGENTS.md) has the details.
+session works on one machine. GitHub Actions tests the rest on real machines: the Windows,
+Mac and Linux hosts (capture, input, sound, clipboard, files, SSH, updates), every app
+against a host, and sessions between every pair of systems through the relay.
+[AGENTS.md](AGENTS.md) has the details.
 
 ## Built with
 

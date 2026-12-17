@@ -1,12 +1,14 @@
 #!/bin/bash
-# Builds, signs and publishes a Glide release; installed apps on the Mac and
-# the PC pick it up on their own.
+# Builds, signs and publishes a Glide release; installed apps on Macs, PCs
+# and Linux pick it up on their own.
 #
 #   scripts/release.sh 1.0.1
 #
 # Needs: the release secrets in ~/Library/Application Support/Glide Release
 # (update key, signing keychain and its identity, the relay's URL), cargo-xwin,
-# xcodegen, wrangler logged in.
+# xcodegen, wrangler logged in, and gh logged in: the Linux builds and Glide
+# Connect's app come from GitHub (release-artifacts.yml), built from main as
+# pushed, so push it first.
 set -euo pipefail
 
 VERSION="${1:?usage: scripts/release.sh <x.y.z>}"
@@ -38,10 +40,29 @@ uses_relay() { grep -q -a -F "$RELAY" "$1" && ! grep -q -a -F relay.invalid "$1"
 
 step() { printf '\n== %s\n' "$*"; }
 
+# What GitHub builds (release-artifacts.yml), while this Mac builds the rest.
+command -v gh > /dev/null || { echo "install gh and log in: the Linux and Windows apps are built on GitHub" >&2; exit 1; }
+git fetch -q origin main
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] ||
+  { echo "push main first: GitHub builds the Linux and Windows apps from it" >&2; exit 1; }
+HEAD_SHA=$(git rev-parse HEAD)
+SINCE=$(date -u -v-2M +%Y-%m-%dT%H:%M:%SZ)
+gh workflow run release-artifacts.yml --ref main -f version="$VERSION"
+RUN=""
+for i in $(seq 1 30); do
+  RUN=$(gh run list --workflow release-artifacts.yml --event workflow_dispatch --limit 10 --json databaseId,headSha,createdAt \
+    --jq "[.[] | select(.headSha == \"$HEAD_SHA\" and .createdAt >= \"$SINCE\")] | first | .databaseId // empty")
+  [ -n "$RUN" ] && break
+  sleep 4
+done
+[ -n "$RUN" ] || { echo "release-artifacts.yml didn't start" >&2; exit 1; }
+
 step "Version $VERSION (build $BUILD)"
 perl -0pi -e "s/(\\[workspace\\.package\\]\\nversion = \")[^\"]+/\${1}$VERSION/" Cargo.toml
-sed -i '' -E "s/(MARKETING_VERSION: )\"[^\"]*\"/\\1\"$VERSION\"/; s/(CURRENT_PROJECT_VERSION: )\"[^\"]*\"/\\1\"$BUILD\"/" mac/project.yml
-(cd mac && xcodegen generate --quiet)
+for spec in mac/project.yml ios/project.yml; do
+  sed -i '' -E "s/(MARKETING_VERSION: )\"[^\"]*\"/\\1\"$VERSION\"/; s/(CURRENT_PROJECT_VERSION: )\"[^\"]*\"/\\1\"$BUILD\"/" "$spec"
+  (cd "$(dirname "$spec")" && xcodegen generate --quiet)
+done
 sed -i '' -E "s|(<span id=\"version\">)[^<]*|\\1$VERSION|" "$PUBLIC/index.html"
 
 step "Tests"
@@ -74,9 +95,15 @@ sign --preserve-metadata=entitlements "$SPARKLE/Versions/B/XPCServices/Downloade
 sign "$SPARKLE/Versions/B/Autoupdate"
 sign "$SPARKLE/Versions/B/Updater.app"
 sign "$SPARKLE"
+# Glide Host, the helper that shares the Mac: the hardened runtime keeps other
+# code out of a process that may record the screen and control the Mac.
+HOST_APP="$APP/Contents/Library/LoginItems/Glide Host.app"
+sign --options runtime "$HOST_APP"
 sign "$APP"
 codesign --verify --deep --strict "$APP"
 uses_relay "$APP/Contents/MacOS/Glide" || { echo "the Mac app wasn't built for $RELAY" >&2; exit 1; }
+uses_relay "$HOST_APP/Contents/MacOS/glide-host" || { echo "Glide Host wasn't built for $RELAY" >&2; exit 1; }
+[ "$(defaults read "$HOST_APP/Contents/Info" CFBundleShortVersionString)" = "$VERSION" ] || { echo "Glide Host version mismatch" >&2; exit 1; }
 [ "$(defaults read "$APP/Contents/Info" SUFeedURL)" = "$RELAY/update/appcast.xml" ] ||
   { echo "the Mac app's update feed isn't on $RELAY" >&2; exit 1; }
 [ "$(defaults read "$APP/Contents/Info" CFBundleShortVersionString)" = "$VERSION" ] || { echo "app version mismatch" >&2; exit 1; }
@@ -85,10 +112,40 @@ ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 cp "$ZIP" "$PUBLIC/dl/Glide.zip"
 target/release/glide-release sign-mac "$KEY" "$ZIP" "$VERSION" "$BUILD" "$RELAY/dl/Glide-$VERSION.zip" 14.0 > "$PUBLIC/update/appcast.xml"
 
+step "Linux and Glide Connect (GitHub run $RUN)"
+gh run watch "$RUN" --exit-status > /dev/null || { echo "release-artifacts.yml failed: gh run view $RUN --log-failed" >&2; exit 1; }
+ART=$(mktemp -d)
+trap 'rm -rf "$ART"' EXIT
+gh run download "$RUN" -D "$ART"
+# Glide Connect: the app from GitHub, glide_native.dll built here for the relay.
+scripts/package-windows-client.sh "$ART/glide-connect-app/GlideConnect-app.zip" "$ART/connect"
+cp "$ART/connect/GlideConnectSetup.exe" "$PUBLIC/dl/GlideConnectSetup-$VERSION.exe"
+cp "$ART/connect/GlideConnectSetup.exe" "$PUBLIC/dl/GlideConnectSetup.exe"
+target/release/glide-release sign windows-client "$KEY" "$PUBLIC/dl/GlideConnectSetup-$VERSION.exe" "$VERSION" \
+  "$RELAY/dl/GlideConnectSetup-$VERSION.exe" > "$PUBLIC/update/windows-client.json"
+# Linux: GitHub's binaries know no relay; a relay-url file beside them does.
+for ARCH in x86_64 aarch64; do
+  BIN="$ART/linux-$ARCH"
+  chmod 755 "$BIN/glide" "$BIN/glide-linux"
+  grep -q -a -F "$VERSION" "$BIN/glide" || { echo "the Linux $ARCH build isn't $VERSION" >&2; exit 1; }
+  scripts/package-linux.sh "$ARCH" "$BIN/glide" "$BIN/glide-linux" "$ART/linux" --relay-url-file "$SECRETS/relay-url"
+  TARBALL="glide-linux-$ARCH-$VERSION.tar.gz"
+  cp "$ART/linux/glide-linux-$ARCH.tar.gz" "$PUBLIC/dl/$TARBALL"
+  cp "$ART/linux/glide-linux-$ARCH.tar.gz" "$PUBLIC/dl/glide-linux-$ARCH.tar.gz"
+  target/release/glide-release sign "linux-$ARCH" "$KEY" "$PUBLIC/dl/$TARBALL" "$VERSION" "$RELAY/dl/$TARBALL" > "$PUBLIC/update/linux-$ARCH.json"
+done
+# The relay serves each download as a Workers static asset: 25 MiB at most.
+for f in "$PUBLIC"/dl/*; do
+  [ "$(stat -f %z "$f")" -le $((25 * 1024 * 1024)) ] || { echo "$(basename "$f") is over 25 MiB, the most the relay serves" >&2; exit 1; }
+done
+
 step "Publish"
 (cd server && npx wrangler deploy)
 for i in 1 2 3 4 5 6; do
   if curl -fsS "$RELAY/update/windows.json" | grep -q "\"$VERSION\"" &&
+     curl -fsS "$RELAY/update/windows-client.json" | grep -q "\"$VERSION\"" &&
+     curl -fsS "$RELAY/update/linux-x86_64.json" | grep -q "\"$VERSION\"" &&
+     curl -fsS "$RELAY/update/linux-aarch64.json" | grep -q "\"$VERSION\"" &&
      curl -fsS "$RELAY/update/appcast.xml" | grep -q "<sparkle:shortVersionString>$VERSION<"; then
     break
   fi
@@ -97,7 +154,7 @@ for i in 1 2 3 4 5 6; do
 done
 
 step "Commit"
-git add Cargo.toml Cargo.lock mac/project.yml mac/Glide.xcodeproj server/public/index.html
+git add Cargo.toml Cargo.lock mac/project.yml mac/Glide.xcodeproj ios/project.yml ios/GlideMobile.xcodeproj server/public/index.html
 git diff --cached --quiet || TZ=UTC git commit -q -m "Release $VERSION" ${GLIDE_COMMIT_TRAILER:+-m "$GLIDE_COMMIT_TRAILER"}
 git tag -f "v$VERSION"
 git push -q origin HEAD
