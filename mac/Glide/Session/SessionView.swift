@@ -271,9 +271,10 @@ final class SessionView: NSView {
 
     private var pinch: CGFloat = 0
 
-    /// Pinch: Ctrl + wheel, which zooms in Windows apps.
+    /// Pinch: Ctrl + wheel, which zooms in Windows apps (and on Linux; a Mac
+    /// has no such shortcut).
     override func magnify(with e: NSEvent) {
-        guard inputEnabled, Prefs.pinchToZoom, let session else { return }
+        guard inputEnabled, Prefs.pinchToZoom, keyboard.platform != .mac, let session else { return }
         if e.phase == .began { pinch = 0 }
         pinch += e.magnification
         // About one wheel notch per 8 % of pinch.
@@ -290,7 +291,9 @@ final class SessionView: NSView {
     override func swipe(with e: NSEvent) {
         guard inputEnabled, Prefs.swipeGestures, let session else { return }
         let keys: [UInt16]
-        if e.deltaX > 0 {
+        if let other = Self.swipeKeys(e, keyboard.platform) {
+            keys = other
+        } else if e.deltaX > 0 {
             keys = [0x1D, 0x15B, 0x14B]
         } else if e.deltaX < 0 {
             keys = [0x1D, 0x15B, 0x14D]
@@ -301,6 +304,22 @@ final class SessionView: NSView {
         }
         for k in keys { session.key(k, down: true) }
         for k in keys.reversed() { session.key(k, down: false) }
+    }
+
+    /// The same swipes on a Mac (Mission Control, ⌃← and ⌃→ between Spaces)
+    /// and in GNOME (the overview, Ctrl+Alt+← and → between workspaces); nil
+    /// for Windows.
+    private static func swipeKeys(_ e: NSEvent, _ platform: HostPlatform) -> [UInt16]? {
+        let modifiers: [UInt16]
+        switch platform {
+        case .mac: modifiers = [0x1D]
+        case .linux: modifiers = [0x1D, 0x38]
+        case .windows, .other: return nil
+        }
+        if e.deltaX > 0 { return modifiers + [0x14B] }
+        if e.deltaX < 0 { return modifiers + [0x14D] }
+        guard e.deltaY != 0 else { return [] }
+        return platform == .mac ? [0x1D, 0x148] : [0x15B]
     }
 
     // MARK: Keyboard
@@ -381,11 +400,13 @@ final class SessionView: NSView {
             if isPasteShortcut(e), let onBeforePaste {
                 let deferred = onBeforePaste { [weak self] in
                     guard let self, self.inputEnabled, let session = self.session else { return }
-                    let ctrlDown = self.keyboard.down.contains(0x1D)
-                    if !ctrlDown { session.key(0x1D, down: true) }
+                    // Ctrl+V; ⌘V on a Mac, where ⌘ goes as the Windows key.
+                    let modifier: UInt16 = self.keyboard.platform == .mac ? 0x15B : 0x1D
+                    let held = self.keyboard.down.contains(modifier)
+                    if !held { session.key(modifier, down: true) }
                     session.key(0x2F, down: true)
                     session.key(0x2F, down: false)
-                    if !ctrlDown { session.key(0x1D, down: false) }
+                    if !held { session.key(modifier, down: false) }
                 }
                 if deferred {
                     send(keyboard.syncModifiers(e.modifierFlags))
@@ -412,7 +433,7 @@ final class SessionView: NSView {
     private func isPasteShortcut(_ e: NSEvent) -> Bool {
         guard Int(e.keyCode) == kVK_ANSI_V, !e.isARepeat else { return false }
         let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if keyboard.mode == .mac {
+        if keyboard.mode == .mac || keyboard.platform == .mac {
             return f == .command
         }
         return f == .control

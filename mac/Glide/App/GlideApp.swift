@@ -7,6 +7,7 @@ enum Main {
     static func main() {
         // ssh's ProxyCommand runs this executable: no app, no windows.
         if SSH.proxyRequested { exit(SSH.runProxy()) }
+        if let sharing = TestMode.arg("--sharing") { exit(GlideHost.command(sharing)) }
         GlideApp.main()
     }
 }
@@ -176,6 +177,7 @@ final class SessionFocus: ObservableObject {
     @Published var displays: [DisplayInfo] = []
     @Published var activeDisplay: UInt32 = 0
     @Published var matchResolution = false
+    @Published var platform = HostPlatform.other
 }
 
 struct GlideCommands: Commands {
@@ -200,11 +202,14 @@ struct GlideCommands: Commands {
         }
         CommandMenu("Session") {
             let c = focus.controller
-            Button("Send Ctrl+Alt+Del") { c?.sendCtrlAltDel(nil) }
-                .disabled(c == nil)
-            Button("Unlock PC") { c?.unlockPC(nil) }
-                .disabled(c == nil)
-            Divider()
+            // Only Windows has them; a Mac or Linux session goes without.
+            if c == nil || focus.platform.hasWindowsFeatures {
+                Button("Send Ctrl+Alt+Del") { c?.sendCtrlAltDel(nil) }
+                    .disabled(c == nil)
+                Button("Unlock PC") { c?.unlockPC(nil) }
+                    .disabled(c == nil)
+                Divider()
+            }
             Menu("Display") {
                 ForEach(focus.displays, id: \.id) { d in
                     Toggle(isOn: Binding(get: { focus.activeDisplay == d.id }, set: { _ in c?.select(display: d.id) })) {

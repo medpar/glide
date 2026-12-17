@@ -37,8 +37,10 @@ struct PCEditor: View {
                         if formatted != new { idText = formatted }
                     }
                 hint(idHint, error: triedSave && !idValid)
-                SecureField("Windows sign-in:", text: $signIn, prompt: Text("Optional"))
-                hint("Your Windows PIN or password. Glide types it when the PC is locked. Kept only on this Mac.")
+                if pc.platform.hasWindowsFeatures {
+                    SecureField("Windows sign-in:", text: $signIn, prompt: Text("Optional"))
+                    hint("Your Windows PIN or password. Glide types it when the PC is locked. Kept only on this Mac.")
+                }
             }
             .formStyle(.columns)
             .padding(.horizontal, 20)

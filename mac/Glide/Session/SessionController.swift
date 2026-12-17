@@ -513,6 +513,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         PCStore.shared.update(pcID) {
             $0.pinnedKey = e.host_key
             $0.hostName = e.host.name
+            $0.hostOS = e.host.os
             $0.lastConnected = Date()
         }
         if let updated = PCStore.shared.pc(pcID) { pc = updated }
@@ -621,6 +622,10 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
 
     private func apply(_ info: HostInfo) {
         hostInfo = info
+        // Known before any key can be typed: input waits for the first frame.
+        let platform = HostPlatform(os: info.os)
+        sessionView.keyboard.platform = platform
+        for w in extraWindows { w.view.keyboard.platform = platform }
         if desktopHistory.last != info.desktop { desktopHistory.append(info.desktop) }
         if SessionFocus.shared.controller === self { publishFocus() }
         if let d = info.activeDisplay {
@@ -630,7 +635,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
                 PCStore.shared.update(pcID) { $0.display = d.id }
             }
         }
-        if info.isLocked, Date() < autoUnlockUntil, let secret = PCStore.shared.unlockSecret(pcID) {
+        if info.isLocked, platform.hasWindowsFeatures, Date() < autoUnlockUntil, let secret = PCStore.shared.unlockSecret(pcID) {
             autoUnlockUntil = .distantPast
             session?.command(["unlock": secret])
         }
@@ -740,6 +745,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         f.displays = hostInfo?.displays ?? []
         f.activeDisplay = hostInfo?.active_display ?? 0
         f.matchResolution = pc.resolution == .matchMac
+        f.platform = HostPlatform(os: hostInfo?.os ?? "")
     }
 
     func select(display id: UInt32) {
@@ -855,7 +861,7 @@ final class SessionController: NSWindowController, NSWindowDelegate, RemoteSessi
         counterLock.lock()
         defer { counterLock.unlock() }
         let display = displayLatency.current.map { String(format: "%.1f", $0) } ?? "-"
-        return "TEST decoded=\(decodedFrames) drawn=\(renderer.drawnFrames) nodrawable=\(renderer.skippedNoDrawable) superseded=\(renderer.supersededFrames) stage_ms=\(String(format: "%.1f/%.1f/%.1f", renderer.stageSums.decode / Double(max(1, renderer.drawnFrames)), renderer.stageSums.wait / Double(max(1, renderer.drawnFrames)), renderer.stageSums.encode / Double(max(1, renderer.drawnFrames)))) presented=\(presentedFrames) visible=\(window?.occlusionState.contains(.visible) ?? false) display_ms=\(display) latency_ms=\(String(format: "%.1f", stats.latencyMs)) rtt_ms=\(String(format: "%.1f", stats.rttMs)) fps=\(String(format: "%.1f", stats.fps)) path=\(stats.path) video=\(Int(frameSize.width))x\(Int(frameSize.height)) view=\(Int(sessionView.bounds.width))x\(Int(sessionView.bounds.height)) fullscreen=\(window?.styleMask.contains(.fullScreen) ?? false) connected=\(stats.connected) audio_packets=\(session?.audioStats.packets ?? 0) audio_played_ms=\((session?.audioStats.played_frames ?? 0) / 48) audio_underruns=\(session?.audioStats.underruns ?? 0) desktop=\(desktopHistory.joined(separator: ">")) latency_median_ms=\(testLatencies.isEmpty ? "-" : String(format: "%.1f", testLatencies.sorted()[testLatencies.count / 2])) error=\(lastError?.code ?? "none")"
+        return "TEST decoded=\(decodedFrames) drawn=\(renderer.drawnFrames) nodrawable=\(renderer.skippedNoDrawable) superseded=\(renderer.supersededFrames) stage_ms=\(String(format: "%.1f/%.1f/%.1f", renderer.stageSums.decode / Double(max(1, renderer.drawnFrames)), renderer.stageSums.wait / Double(max(1, renderer.drawnFrames)), renderer.stageSums.encode / Double(max(1, renderer.drawnFrames)))) presented=\(presentedFrames) visible=\(window?.occlusionState.contains(.visible) ?? false) display_ms=\(display) latency_ms=\(String(format: "%.1f", stats.latencyMs)) rtt_ms=\(String(format: "%.1f", stats.rttMs)) fps=\(String(format: "%.1f", stats.fps)) path=\(stats.path) video=\(Int(frameSize.width))x\(Int(frameSize.height)) view=\(Int(sessionView.bounds.width))x\(Int(sessionView.bounds.height)) fullscreen=\(window?.styleMask.contains(.fullScreen) ?? false) connected=\(stats.connected) audio_packets=\(session?.audioStats.packets ?? 0) audio_played_ms=\((session?.audioStats.played_frames ?? 0) / 48) audio_underruns=\(session?.audioStats.underruns ?? 0) desktop=\(desktopHistory.joined(separator: ">")) latency_median_ms=\(testLatencies.isEmpty ? "-" : String(format: "%.1f", testLatencies.sorted()[testLatencies.count / 2])) error=\(lastError?.code ?? "none") host_os=\(hostInfo?.os.replacingOccurrences(of: " ", with: "_") ?? "-") platform=\(sessionView.keyboard.platform)"
     }
 
     // MARK: Session menu
@@ -1171,6 +1177,7 @@ extension SessionController {
                 w.move(to: screen)
             } else if let w = ExtraDisplayWindow(index: index, screen: screen, title: "\(pc.displayName) (\(index + 1))", session: session) {
                 w.view.swapButtons = pc.swapMouseButtons
+                w.view.keyboard.platform = sessionView.keyboard.platform
                 w.onClose = { [weak self] w in self?.extraClosed(w) }
                 extraLock.lock()
                 extraDecoders[index] = w.decoder

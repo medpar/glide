@@ -3,17 +3,30 @@ import SwiftUI
 
 struct SettingsView: View {
     let updater: SPUUpdater?
+    @State private var tab = SettingsView.firstTab
+
+    enum Tab: String { case general, keyboard, trackpad, sharing, advanced }
+
+    /// `--settings-tab <name>` opens Settings on that tab (screenshots).
+    private static var firstTab: Tab { TestMode.arg("--settings-tab").flatMap(Tab.init(rawValue:)) ?? .general }
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GeneralSettings(updater: updater)
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(Tab.general)
             KeyboardSettings()
                 .tabItem { Label("Keyboard", systemImage: "keyboard") }
+                .tag(Tab.keyboard)
             TrackpadSettings()
                 .tabItem { Label("Trackpad", systemImage: "rectangle.and.hand.point.up.left") }
+                .tag(Tab.trackpad)
+            SharingSettings()
+                .tabItem { Label("Sharing", systemImage: "rectangle.inset.filled.and.person.filled") }
+                .tag(Tab.sharing)
             AdvancedSettings()
                 .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+                .tag(Tab.advanced)
         }
         .frame(width: 520)
     }
