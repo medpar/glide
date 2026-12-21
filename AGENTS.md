@@ -7,7 +7,10 @@ Glide is a remote desktop between Macs, Windows PCs and Linux computers, and fro
 iPad, for networks where RDP can't get through. It started as Mac to Windows 11, still its
 most used path: that path's code (the Windows host in `crates/glide-host/src/win`, the Mac
 app, Glide Camera, the wire protocol) changes only to fix a bug there. The Mac app looks and
-behaves like Microsoft's Windows App for Mac; each other app is native to its system. The
+behaves like Microsoft's Windows App for Mac; each other app is native to its system. Each
+system has one app that reaches other computers and shares this one: on Windows,
+`GlideSetup.exe` installs the WinUI app with `glide.exe` inside, and Settings › Sharing
+installs `glide.exe` as the service. The
 network side works like AnyDesk: both ends dial out to a Cloudflare relay on port 443 and switch
 to a direct QUIC path when the network allows it. In order of priority:
 
@@ -26,12 +29,12 @@ to a direct QUIC path when the network allows it. In order of priority:
 | `crates/glide-host/driver` | Virtual Display Driver binaries (VirtualDrivers/Virtual-Display-Driver, MIT) |
 | `crates/glide-camera` | Glide Camera, the Windows 11 virtual camera's media source (a DLL that `glide-host`'s build.rs builds and glide.exe carries) |
 | `crates/glide-tools` | `glide-release`: signing keys, update manifests, opening health reports |
-| `crates/glide-native` | `glide_native.dll`, Glide Connect's native half: decoding, drawing, sound, clipboard, keyboard |
-| `crates/glide-winsetup` | `GlideConnectSetup.exe`: installs, updates and uninstalls Glide Connect for one user |
+| `crates/glide-native` | `glide_native.dll`, the Windows app's native half: decoding, drawing, sound, clipboard, keyboard |
+| `crates/glide-winsetup` | `GlideSetup.exe`: installs, updates and uninstalls the Windows app for one user, with `glide.exe` inside; `--install` installs only the sharing service |
 | `crates/glide-linux` | Glide for Linux, the GTK 4 and libadwaita app |
 | `mac/` | SwiftUI/AppKit app, with Glide Host inside. `mac/project.yml` generates the Xcode project |
 | `ios/` | The iPhone and iPad app. `ios/project.yml` generates its Xcode project |
-| `windows/` | Glide Connect, the WinUI 3 app for Windows (C#, compiled ahead of time) |
+| `windows/` | Glide for Windows, the WinUI 3 app (C#, compiled ahead of time). Its files and folders keep the name Glide Connect, which installed copies depend on |
 | `linux/` | `install.sh`, the desktop file, icons and `glide-host.service` for the Linux tarball |
 | `server/` | Cloudflare Worker: relay (Durable Object `HostRoom`), download page, update files |
 | `scripts/` | `release.sh`, `fetch-sparkle.sh`, `signing-setup.sh`, `make-icon.swift`, `package-linux.sh`, `package-windows-client.sh`, `ios-install.sh` |
@@ -89,10 +92,10 @@ The other apps:
 (cd ios && xcodegen generate)                    # iPhone and iPad; commit ios/GlideMobile.xcodeproj too
 xcodebuild -quiet -project ios/GlideMobile.xcodeproj -scheme Glide -destination 'generic/platform=iOS Simulator' build
 scripts/ios-install.sh                           # signed with the Apple ID in Xcode, onto the connected iPhone
-cargo xwin check -p glide-native -p glide-winsetup --target x86_64-pc-windows-msvc   # Glide Connect's Rust half
+cargo xwin check -p glide-native -p glide-winsetup --target x86_64-pc-windows-msvc   # the Windows app's Rust half
 ```
 
-The Linux host and app, and Glide Connect's C# app, only build on their own systems: their
+The Linux host and app, and the Windows app's C# shell, only build on their own systems: their
 workflows (below) are where they compile and run. The Mac can't type-check Linux code (ring and
 OpenH264 need a Linux C toolchain).
 
@@ -109,10 +112,10 @@ GitHub runners stand in for a real PC and Mac.
 | `mac-host.yml` | pushes to `main` that touch the host or the core | the Mac host on macOS 15 and 26: capture, input-to-picture, pointer, clipboard, sound, SSH, files, the lock screen |
 | `linux-host.yml` | pushes to `main` that touch `crates/` or `linux/` | the Linux host on a server without a monitor (headless GNOME Shell): picture, input-to-picture, sound, clipboard, resizing, SSH, files, the GStreamer encoder path, updates |
 | `linux-client.yml` | pushes to `main` that touch `crates/` or `linux/` | Glide for Linux on x86-64 and ARM64: sessions, screenshots, the tarball and `install.sh` |
-| `windows-client.yml` | pushes to `main` that touch Glide Connect | Glide Connect: the setup, sessions with a synthetic and a real host, an update, uninstalling |
+| `windows-client.yml` | pushes to `main` that touch the Windows app or `src/win` | the Windows app: the setup, sessions with a synthetic and a real host, Settings › Sharing (on, off and on with the same ID), an update, uninstalling with sharing |
 | `ios.yml` | pushes to `main` that touch `ios/` | unit tests, then UI tests on iPhone and iPad simulators against a synthetic host |
 | `cross.yml` | on demand (`id`, `password`) | a PC, a Mac and a Linux server, each reaching the other two over the production relay: picture and SSH |
-| `release-artifacts.yml` | from `release.sh` | the Linux binaries and Glide Connect's app for a release |
+| `release-artifacts.yml` | from `release.sh` | the Linux binaries and the Windows app's WinUI shell for a release |
 | `downloads.yml` | every `v*` tag `release.sh` pushes | builds every app without a relay and publishes them as a GitHub release, the README's downloads |
 | `pages.yml` | pushes to `main` that touch `site/` | publishes the project page on GitHub Pages |
 
@@ -151,7 +154,8 @@ gh run download <run-id>    # artifacts: pc-logs, mac-shots (last-session-fullsc
 - cross-builds `glide.exe`, then builds and signs the Mac app with Glide Host inside, all
   against the relay in `Glide Release/relay-url`, and checks that they have it built in;
 - packs the Linux tarballs with a `relay-url` file (GitHub's binaries carry no relay) and
-  Glide Connect's setup with a `glide_native.dll` built here for the relay;
+  `GlideSetup.exe` with a `glide_native.dll` built here for the relay and the `glide.exe`
+  built above;
 - checks every download is at most 25 MiB, the most the relay serves as one file;
 - signs the update manifests and deploys the relay;
 - checks that the live manifests show the new version;
@@ -173,7 +177,8 @@ A release reaches every installed copy within minutes, so release only when aske
   session or SSH connection is open, so one left open keeps it on the old version.
 - The Mac checks every hour and installs when Glide is idle in the background or quits.
 - A Linux computer's sharing service checks like the PC, and runs the new tarball's
-  `install.sh --update`. Glide Connect installs an update when it quits.
+  `install.sh --update`. The Windows app installs an update when it quits; the service it
+  turned on updates itself as above.
 
 ## Mixed versions
 

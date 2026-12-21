@@ -10,6 +10,7 @@ namespace GlideConnect;
 /// screenshots of its windows with made-up PCs (…_UI=1), connects to a
 /// throwaway test host (…_ID on …_RELAY, answering its password prompt with
 /// …_PASSWORD), measures, writes result.json and exits: 0 when the picture came.
+/// …_SHARING=1 checks Settings › Sharing against the installed Glide service.
 /// </summary>
 static class TestHook
 {
@@ -42,6 +43,7 @@ static class TestHook
         {
             Directory.CreateDirectory(Out!);
             if (Env("UI") == "1") await Ui();
+            if (Env("SHARING") == "1") await SharingPage();
             if (Env("ID") is { } id) await Connect(id);
         }
         catch (Exception e)
@@ -80,6 +82,26 @@ static class TestHook
         home.ShowSettings();
         await Task.Delay(1000);
         Shot(home.Hwnd, "settings.png");
+        home.ShowDevices();
+    }
+
+    /// <summary>
+    /// Settings › Sharing with the service installed: its ID, then online on
+    /// the test relay, which the page hands to it.
+    /// </summary>
+    static async Task SharingPage()
+    {
+        var home = App.ShowHome();
+        home.ShowSettings();
+        var clock = Stopwatch.StartNew();
+        while (home.SharingNow is not { Online: true } && clock.Elapsed < TimeSpan.FromSeconds(90)) await Task.Delay(500);
+        await Task.Delay(1000);
+        Shot(home.Hwnd, "sharing.png");
+        var s = home.SharingNow;
+        result.SharingId = s?.Id;
+        result.SharingOnline = s?.Online == true;
+        if (s is not { Id.Length: > 0 }) result.Error = "Settings › Sharing has no ID from the service";
+        else if (!s.Online) result.Error = $"the service isn't online: {s.Error ?? "no error"}, relay {s.Relay}";
         home.ShowDevices();
     }
 

@@ -6,9 +6,9 @@
 #
 # Needs: the release secrets in ~/Library/Application Support/Glide Release
 # (update key, signing keychain and its identity, the relay's URL), cargo-xwin,
-# xcodegen, wrangler logged in, and gh logged in: the Linux builds and Glide
-# Connect's app come from GitHub (release-artifacts.yml), built from main as
-# pushed, so push it first.
+# xcodegen, wrangler logged in, and gh logged in: the Linux builds and the
+# Windows app's WinUI shell come from GitHub (release-artifacts.yml), built
+# from main as pushed, so push it first.
 set -euo pipefail
 
 VERSION="${1:?usage: scripts/release.sh <x.y.z>}"
@@ -74,8 +74,8 @@ EXE=target/x86_64-pc-windows-msvc/release/glide.exe
 uses_relay "$EXE" || { echo "glide.exe wasn't built for $RELAY" >&2; exit 1; }
 mkdir -p "$PUBLIC/dl" "$PUBLIC/update"
 rm -f "$PUBLIC"/dl/*
+# What installed services update to; GlideSetup.exe (below) carries it too.
 cp "$EXE" "$PUBLIC/dl/glide-$VERSION.exe"
-cp "$EXE" "$PUBLIC/dl/GlideSetup.exe"
 cargo build --release -q -p glide-tools
 target/release/glide-release sign-windows "$KEY" "$EXE" "$VERSION" "$RELAY/dl/glide-$VERSION.exe" > "$PUBLIC/update/windows.json"
 
@@ -112,17 +112,19 @@ ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 cp "$ZIP" "$PUBLIC/dl/Glide.zip"
 target/release/glide-release sign-mac "$KEY" "$ZIP" "$VERSION" "$BUILD" "$RELAY/dl/Glide-$VERSION.zip" 14.0 > "$PUBLIC/update/appcast.xml"
 
-step "Linux and Glide Connect (GitHub run $RUN)"
+step "Linux and the Windows app (GitHub run $RUN)"
 gh run watch "$RUN" --exit-status > /dev/null || { echo "release-artifacts.yml failed: gh run view $RUN --log-failed" >&2; exit 1; }
 ART=$(mktemp -d)
 trap 'rm -rf "$ART"' EXIT
 gh run download "$RUN" -D "$ART"
-# Glide Connect: the app from GitHub, glide_native.dll built here for the relay.
-scripts/package-windows-client.sh "$ART/glide-connect-app/GlideConnect-app.zip" "$ART/connect"
-cp "$ART/connect/GlideConnectSetup.exe" "$PUBLIC/dl/GlideConnectSetup-$VERSION.exe"
-cp "$ART/connect/GlideConnectSetup.exe" "$PUBLIC/dl/GlideConnectSetup.exe"
-target/release/glide-release sign windows-client "$KEY" "$PUBLIC/dl/GlideConnectSetup-$VERSION.exe" "$VERSION" \
-  "$RELAY/dl/GlideConnectSetup-$VERSION.exe" > "$PUBLIC/update/windows-client.json"
+# The Windows app: its shell from GitHub, glide_native.dll built here for the
+# relay, and glide.exe from above, which Settings › Sharing installs.
+# GlideSetup.exe --install still installs only the service, as glide.exe did.
+scripts/package-windows-client.sh "$ART/glide-connect-app/GlideConnect-app.zip" "$ART/connect" --host "$EXE"
+cp "$ART/connect/GlideSetup.exe" "$PUBLIC/dl/GlideSetup-$VERSION.exe"
+cp "$ART/connect/GlideSetup.exe" "$PUBLIC/dl/GlideSetup.exe"
+target/release/glide-release sign windows-client "$KEY" "$PUBLIC/dl/GlideSetup-$VERSION.exe" "$VERSION" \
+  "$RELAY/dl/GlideSetup-$VERSION.exe" > "$PUBLIC/update/windows-client.json"
 # Linux: GitHub's binaries know no relay; a relay-url file beside them does.
 for ARCH in x86_64 aarch64; do
   BIN="$ART/linux-$ARCH"

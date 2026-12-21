@@ -303,13 +303,28 @@ download is one tarball with the host and the app; `install.sh` puts them in `~/
 a `relay-url` file beside them names the relay, so the binaries GitHub builds carry no
 address.
 
+**One app on Windows.** `GlideSetup.exe` (`crates/glide-winsetup`) installs Glide for the
+person running it, without administrator rights, in `%LOCALAPPDATA%\Programs\Glide Connect`
+(its files keep the name Glide Connect, which it had when it only reached other computers).
+`glide.exe`, the host above, comes in the same folder. Settings › Sharing › Share this PC runs
+it as `glide.exe --install --with-app`, with one prompt for administrator rights: the same
+service, agent and drivers as ever, without a Start menu shortcut or an entry in Installed
+apps of its own (`SystemComponent`), since the app is both. The app then shows the ID, the
+status, the password and the paired devices through the service's control pipe
+(`\\.\pipe\glide-control`, the JSON the tray icon uses), and hands a build without a relay
+the one in Settings › Advanced, as the Mac does. The tray icon opens Settings › Sharing.
+Turning sharing off runs `glide.exe --uninstall --keep-data`: the service goes, and the ID,
+password and paired devices stay for when it's turned on again. Uninstalling the app removes
+sharing it turned on. `GlideSetup.exe --install` installs only the service, for a PC nobody
+sits at, and an interactive setup brings an older service up to its own version.
+
 **The other viewers** are native too, on glide-client, the Rust session core the Mac app uses:
 
-* Glide Connect (Windows): a WinUI 3 app (`windows/`) for the list of PCs and the windows,
-  and `glide_native.dll` (`crates/glide-native`) for everything on the hot path: Media
-  Foundation decoding on the GPU into a flip-model composition swap chain with one frame of
-  latency, WASAPI sound, the clipboard and the keyboard. No frame, sample or key press passes
-  through managed code.
+* Glide for Windows: a WinUI 3 app (`windows/`) for the list of PCs, the windows and
+  Settings › Sharing, and `glide_native.dll` (`crates/glide-native`) for everything on the
+  hot path: Media Foundation decoding on the GPU into a flip-model composition swap chain
+  with one frame of latency, WASAPI sound, the clipboard and the keyboard. No frame, sample
+  or key press passes through managed code.
 * Glide for Linux (`crates/glide-linux`): GTK 4 and libadwaita. VA-API decodes into DMA-BUF
   textures that GNOME can scan out directly; GStreamer or OpenH264 decode in software
   otherwise.
@@ -339,18 +354,19 @@ otherwise reconnect at once. Windows stays signed in.
 ## Updates
 
 `scripts/release.sh x.y.z` builds every app, signs them and publishes on the relay (GitHub
-builds the Linux apps and Glide Connect's app, `release-artifacts.yml`):
+builds the Linux apps and the Windows app's WinUI shell, `release-artifacts.yml`):
 
 * `update/windows.json`: version, SHA-256 and an Ed25519 signature. The service checks
   90 s after it starts and then every 15 minutes, downloads, verifies, waits until
   no session or SSH connection is open, swaps its executable and lets the service
-  manager restart it.
+  manager restart it. The service updates itself this way whether it came with the app or
+  on its own.
 * `update/appcast.xml`: a Sparkle feed signed with the same key (EdDSA). The Mac app
   checks every hour, downloads updates silently and installs them when Glide is idle
   in the background, or when it quits.
 * `update/windows-client.json` and `update/linux-<arch>.json`: signed manifests of the
-  same kind as the PC's (`glide_core::update`). Glide Connect installs an update when it
-  quits. On Linux the sharing service checks as the PC does and runs the new tarball's
+  same kind as the PC's (`glide_core::update`). The Windows app installs a new
+  `GlideSetup.exe` when it quits. On Linux the sharing service checks as the PC does and runs the new tarball's
   `install.sh --update`; the app runs `glide --self-update` when sharing is off.
 
 The Mac app is signed with a self-signed certificate kept in a dedicated keychain, so
@@ -360,6 +376,11 @@ The relay's address isn't in the repository. Builds take it from `GLIDE_RELAY_UR
 (`https://relay.invalid` without it); `scripts/release.sh` reads it from the release
 secrets and checks that every app and the update feed have it before publishing.
 
+The release tag makes `downloads.yml` build every app again without a relay
+(`glide_core::BUILT_IN_RELAY` is false) and publish them on GitHub: `Glide-mac.zip`,
+`GlideSetup.exe` and the Linux tarballs. Those ask for a relay in Settings and don't update
+themselves; a newer download installed over them updates them, sharing included.
+
 ## Repository
 
 | Path | What |
@@ -367,13 +388,13 @@ secrets and checks that every app and the update feed have it before publishing.
 | `crates/glide-core` | protocol, crypto, relay client, sessions, QUIC, audio codec |
 | `crates/glide-client` | client library with a C API (`include/glide.h`) and `glide-cli` |
 | `crates/glide-host` | the host: Windows (`src/win`), Mac (`src/mac`), Linux (`src/linux`), and a synthetic test host on any OS |
-| `crates/glide-native` | `glide_native.dll`, Glide Connect's native half |
-| `crates/glide-winsetup` | `GlideConnectSetup.exe` |
+| `crates/glide-native` | `glide_native.dll`, the Windows app's native half |
+| `crates/glide-winsetup` | `GlideSetup.exe`: the Windows app, with `glide.exe` inside |
 | `crates/glide-linux` | Glide for Linux (GTK 4) |
 | `crates/glide-camera` | Glide Camera, the virtual camera's media source (a Windows DLL) |
 | `crates/glide-tools` | `glide-release`: signing keys and update manifests |
 | `mac/` | Mac app with Glide Host (XcodeGen project) |
-| `windows/` | Glide Connect's WinUI 3 app |
+| `windows/` | Glide for Windows, the WinUI 3 app |
 | `ios/` | iPhone and iPad app (XcodeGen project) |
 | `linux/` | Linux installer, desktop file, icons and the sharing service's unit |
 | `server/` | Cloudflare Worker: relay, download page, update files |

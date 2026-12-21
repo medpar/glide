@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "GlideConnectSetup.exe: installs Glide Connect for the current Windows user, updates it in place and uninstalls it"
+description = "GlideSetup.exe: installs Glide, the Windows app (with glide.exe, which shares the PC), for the current Windows user, updates it in place and uninstalls it"
 
 # The program alone; scripts/package-windows-client.sh appends the app to
-# it as GlideConnectSetup.exe, and an install keeps it as Uninstall.exe.
+# it as GlideSetup.exe, and an install keeps it as Uninstall.exe.
 [[bin]]
 name = "glide-connect-setup"
 path = "src/main.rs"

@@ -16,7 +16,7 @@
         <Grid x:Name="AppTitleBar" Background="Transparent">
             <StackPanel Margin="16,0,0,0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                 <Image Source="ms-appx:///Assets/Glide.png" Width="16" Height="16" />
-                <TextBlock Text="Glide Connect" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                <TextBlock Text="Glide" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
             </StackPanel>
         </Grid>
 
@@ -126,6 +126,36 @@
                             <TextBlock x:Name="VersionText" VerticalAlignment="Center" />
                             <Button x:Name="CheckNow" Content="Check Now" Click="CheckNow_Click" />
                             <TextBlock x:Name="UpdateStatus" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="SharingSection" Spacing="16">
+                            <TextBlock Margin="0,8,0,0" Text="Sharing" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <ToggleSwitch x:Name="ShareToggle" Header="Share this PC" Toggled="ShareToggle_Toggled" />
+                            <StackPanel x:Name="SharingDetails" Spacing="16" Visibility="Collapsed">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="This PC's ID" />
+                                    <StackPanel Orientation="Horizontal" Spacing="12">
+                                        <TextBlock x:Name="SharingId" VerticalAlignment="Center" IsTextSelectionEnabled="True" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <Button x:Name="CopyId" Content="Copy" Click="CopyId_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Ellipse x:Name="SharingDot" Width="8" Height="8" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SharingState" MaxWidth="460" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <Button x:Name="DisconnectButton" Margin="8,0,0,0" Content="Disconnect" Visibility="Collapsed" Click="Disconnect_Click" />
+                                </StackPanel>
+                                <StackPanel x:Name="SharingControls" Spacing="16">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Password" />
+                                        <Button x:Name="PasswordButton" Content="Set Password…" Click="Password_Click" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AllowNew" Header="Allow new devices to pair" Toggled="AllowNew_Toggled" />
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Paired devices" />
+                                        <StackPanel x:Name="PairedDevices" Spacing="4" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
                         </StackPanel>
 
                         <TextBlock Margin="0,8,0,0" Text="Advanced" Style="{StaticResource BodyStrongTextBlockStyle}" />

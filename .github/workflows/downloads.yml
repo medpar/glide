@@ -73,26 +73,20 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - name: Glide for Windows (shares the PC)
-        run: |
-          cargo build --release -p glide-host
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target\release\glide.exe dist\GlideSetup.exe
-      - name: Glide Connect (reaches other computers)
+      - name: glide.exe (shares the PC)
+        run: cargo build --release -p glide-host
+      - name: The app (reaches other computers; Settings › Sharing installs glide.exe)
         run: |
           dotnet publish windows\GlideConnect\GlideConnect.csproj -c Release -r win-x64 -p:Platform=x64 -o app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import shutil; shutil.make_archive('GlideConnect-app', 'zip', 'app')"
-      - name: Glide Connect's setup
+      - name: GlideSetup.exe, both in one
         shell: bash
-        run: scripts/package-windows-client.sh GlideConnect-app.zip dist && ls -l dist
+        run: scripts/package-windows-client.sh GlideConnect-app.zip dist --host target/release/glide.exe && ls -l dist
       - uses: actions/upload-artifact@v4
         with:
           name: dl-windows
-          path: |
-            dist/GlideSetup.exe
-            dist/GlideConnectSetup.exe
+          path: dist/GlideSetup.exe
           retention-days: 3
 
   mac:
@@ -151,10 +145,11 @@ jobs:
           cat > notes.md <<'EOF'
           | | Download |
           | --- | --- |
-          | **Mac** (Apple silicon, macOS 14+) | `Glide-mac.zip`: reach other computers, and share this Mac |
-          | **Windows** (11, x64) | `GlideSetup.exe`: share this PC |
-          | **Windows** (10 and 11, x64) | `GlideConnectSetup.exe`: Glide Connect, to reach other computers |
+          | **Mac** (Apple silicon, macOS 14+) | `Glide-mac.zip` |
+          | **Windows** (10 and 11, x64) | `GlideSetup.exe` |
           | **Linux** (GNOME 46+, or a server) | `glide-linux-x86_64.tar.gz` or `glide-linux-aarch64.tar.gz` |
+
+          One app on each system reaches your other computers and shares this one (Settings › Sharing).
 
           These builds have no relay inside: deploy your own (see the README) and enter its address in each app.
           They're signed ad hoc, not by Apple or Microsoft: on a Mac, choose Open Anyway in System Settings ›

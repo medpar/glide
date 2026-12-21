@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -11,11 +13,18 @@ using Windows.Graphics;
 
 namespace GlideConnect;
 
-/// <summary>The saved PCs as tiles, as Windows App shows devices; and Settings.</summary>
+/// <summary>The saved PCs as tiles, as Windows App shows devices; and Settings, with Sharing.</summary>
 public sealed partial class MainWindow : Window
 {
     readonly Dictionary<string, (Ellipse Dot, TextBlock Status)> tiles = [];
     bool favorites, loading, dialogOpen;
+    /// <summary>Settings › Sharing, polled every 2 s while it's on screen, as on the Mac.</summary>
+    DispatcherQueueTimer? sharingTimer;
+    SharingStatus? sharing;
+    /// <summary>Status requests in a row that found no service while sharing was on.</summary>
+    int unanswered;
+    bool sharingBusy, switching;
+    string? devicesShown;
 
     public nint Hwnd { get; }
 
@@ -23,7 +32,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        Title = "Glide Connect";
+        Title = "Glide";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
@@ -37,6 +46,7 @@ public sealed partial class MainWindow : Window
         {
             App.Store.Changed -= Reload;
             App.Store.StatusChanged -= UpdateStatuses;
+            sharingTimer?.Stop();
         };
         Nav.SelectedItem = DevicesItem;
         Reload();
@@ -55,14 +65,25 @@ public sealed partial class MainWindow : Window
 
     public void ShowSettings() => Nav.SelectedItem = Nav.SettingsItem;
 
+    /// <summary>What Settings › Sharing last heard from the service (tests).</summary>
+    internal SharingStatus? SharingNow => sharing;
+
     void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         var settings = args.IsSettingsSelected;
         favorites = !settings && (args.SelectedItemContainer?.Tag as string) == "favorites";
         DevicesView.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
         SettingsView.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
-        if (settings) LoadSettings();
-        else Reload();
+        if (settings)
+        {
+            LoadSettings();
+            StartSharing();
+        }
+        else
+        {
+            sharingTimer?.Stop();
+            Reload();
+        }
     }
 
     // Devices
@@ -430,6 +451,317 @@ public sealed partial class MainWindow : Window
     }
 
     void RelayBox_LostFocus(object sender, RoutedEventArgs e) => StatusPoller.Refresh();
+
+    // Sharing
+
+    void StartSharing()
+    {
+        SharingSection.Visibility = Sharing.Available ? Visibility.Visible : Visibility.Collapsed;
+        if (!Sharing.Available) return;
+        if (sharingTimer == null)
+        {
+            sharingTimer = DispatcherQueue.CreateTimer();
+            sharingTimer.Interval = TimeSpan.FromSeconds(2);
+            sharingTimer.Tick += (_, _) => RefreshSharing();
+        }
+        sharingTimer.Start();
+        RefreshSharing();
+    }
+
+    async void RefreshSharing()
+    {
+        if (sharingBusy || switching) return;
+        var on = Sharing.On;
+        loading = true;
+        ShareToggle.IsOn = on;
+        loading = false;
+        if (!on)
+        {
+            sharing = null;
+            unanswered = 0;
+            ShowSharing();
+            return;
+        }
+        sharingBusy = true;
+        try
+        {
+            await SendSharing("status", null, alert: false);
+        }
+        finally
+        {
+            sharingBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// A request to the service. Its answer is the new status; or an error,
+    /// shown in a dialog unless the caller shows it itself (the error is returned).
+    /// </summary>
+    async Task<string?> SendSharing(string cmd, Action<Utf8JsonWriter>? fields = null, bool alert = true)
+    {
+        string? error;
+        try
+        {
+            var answer = await Sharing.RequestAsync(cmd, fields);
+            if (answer.TryGetProperty("id", out _))
+            {
+                sharing = SharingStatus.From(answer);
+                unanswered = 0;
+                ShowSharing();
+                // A build without a relay listens on the one in Advanced, as on the Mac.
+                var relay = App.Store.Relay;
+                if (cmd == "status" && !sharing.BuiltInRelay && relay.StartsWith("http", StringComparison.Ordinal)
+                    && !relay.Contains("relay.invalid") && sharing.Relay != relay)
+                {
+                    await SendSharing("set_relay", w => w.WriteString("url", relay), alert: false);
+                }
+                return null;
+            }
+            error = answer.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+            error ??= "Glide couldn't change that.";
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            if (cmd == "status")
+            {
+                sharing = null;
+                unanswered++;
+                ShowSharing();
+                return null;
+            }
+            error = "The Glide service isn't running.";
+        }
+        if (alert) await AlertAsync(error);
+        return error;
+    }
+
+    void ShowSharing()
+    {
+        var on = ShareToggle.IsOn;
+        SharingDetails.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        if (!on) return;
+        var s = sharing;
+        SharingId.Text = s is { Id.Length: > 0 } ? s.Id : "—";
+        CopyId.IsEnabled = s is { Id.Length: > 0 };
+        DisconnectButton.Visibility = s?.Session != null ? Visibility.Visible : Visibility.Collapsed;
+        var (text, brush) = SharingLine(s);
+        SharingState.Text = text;
+        SharingDot.Fill = (Brush)Application.Current.Resources[brush];
+        SharingControls.Visibility = s != null ? Visibility.Visible : Visibility.Collapsed;
+        if (s == null) return;
+        PasswordButton.Content = s.HasPassword ? "Change…" : "Set Password…";
+        loading = true;
+        AllowNew.IsOn = s.AllowNewDevices;
+        loading = false;
+        var shown = string.Join("\n", s.Devices.Select(d => $"{d.Key} {d.Name} {SharingStatus.Used(d.LastSeen)}"));
+        if (shown == devicesShown) return;
+        devicesShown = shown;
+        PairedDevices.Children.Clear();
+        var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        if (s.Devices.Count == 0)
+            PairedDevices.Children.Add(new TextBlock { Text = "No devices yet.", Foreground = secondary });
+        foreach (var (key, name, lastSeen) in s.Devices)
+        {
+            var row = new Grid { ColumnSpacing = 12, MaxWidth = 520, HorizontalAlignment = HorizontalAlignment.Left };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MinWidth = 200 });
+            var used = new TextBlock { Text = SharingStatus.Used(lastSeen), VerticalAlignment = VerticalAlignment.Center, Foreground = secondary };
+            Grid.SetColumn(used, 1);
+            row.Children.Add(used);
+            var remove = new Button { Content = "Remove" };
+            AutomationProperties.SetName(remove, $"Remove {name}");
+            remove.Click += async (_, _) => await SendSharing("forget", w => w.WriteString("key", key));
+            Grid.SetColumn(remove, 2);
+            row.Children.Add(remove);
+            PairedDevices.Children.Add(row);
+        }
+    }
+
+    /// <summary>What sharing is doing and its dot's brush, worded as on the Mac.</summary>
+    (string, string) SharingLine(SharingStatus? s)
+    {
+        if (s == null)
+            return unanswered < 5 ? ("Starting…", "TextFillColorSecondaryBrush") : ("The Glide service isn't running.", "SystemFillColorCautionBrush");
+        if (s.Session is { } who) return ($"Connected to {who}", "AccentFillColorDefaultBrush");
+        if (s.NeedsRelay && App.Store.Relay.Contains("relay.invalid"))
+            return ("Enter your relay's address under Advanced", "SystemFillColorCautionBrush");
+        if (s.Error is { Length: > 0 } problem) return (problem, "SystemFillColorCautionBrush");
+        if (s.Online)
+            return (s.HasPassword || s.Devices.Count > 0 ? "Ready for connections" : "Set a password to pair your devices", "SystemFillColorSuccessBrush");
+        return ("Offline, retrying…", "SystemFillColorCautionBrush");
+    }
+
+    async void ShareToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (loading || switching) return;
+        var on = ShareToggle.IsOn;
+        if (on == Sharing.On) return;
+        if (!on && !await ConfirmAsync(
+                "Turn off sharing?",
+                "Your devices can't connect to this PC until you turn sharing on again. Its ID and paired devices stay.",
+                "Turn Off"))
+        {
+            loading = true;
+            ShareToggle.IsOn = true;
+            loading = false;
+            return;
+        }
+        switching = true;
+        ShareToggle.IsEnabled = false;
+        try
+        {
+            // Asks for administrator rights; No leaves sharing as it was.
+            var done = on ? await Sharing.TurnOnAsync() : await Sharing.TurnOffAsync();
+            Native.Log($"sharing {(on ? "on" : "off")}: {(done ? "done" : "not done")}");
+            // glide.exe removes its folder a moment after it quits: turning
+            // sharing on again waits for that.
+            if (!on && done) await Task.Delay(TimeSpan.FromSeconds(4));
+        }
+        finally
+        {
+            switching = false;
+            ShareToggle.IsEnabled = true;
+            sharing = null;
+            unanswered = 0;
+            devicesShown = null;
+            RefreshSharing();
+        }
+    }
+
+    void CopyId_Click(object sender, RoutedEventArgs e)
+    {
+        if (sharing is not { Id.Length: > 0 } s) return;
+        Copy(Pc.Digits(s.Id));
+        CopyId.Content = "Copied";
+        var t = DispatcherQueue.CreateTimer();
+        t.Interval = TimeSpan.FromSeconds(1.4);
+        t.IsRepeating = false;
+        t.Tick += (_, _) => CopyId.Content = "Copy";
+        t.Start();
+    }
+
+    async void Disconnect_Click(object sender, RoutedEventArgs e) => await SendSharing("disconnect");
+
+    async void AllowNew_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        var allow = AllowNew.IsOn;
+        await SendSharing("set_allow_new", w => w.WriteBoolean("value", allow));
+    }
+
+    async void Password_Click(object sender, RoutedEventArgs e)
+    {
+        if (dialogOpen || sharing == null) return;
+        var isNew = !sharing.HasPassword;
+        var password = new PasswordBox { Header = "New password" };
+        var verify = new PasswordBox { Header = "Verify" };
+        var note = new TextBlock
+        {
+            Text = "Devices ask for it once, the first time they connect.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+        };
+        var content = new StackPanel { Spacing = 12, MinWidth = 320 };
+        content.Children.Add(password);
+        content.Children.Add(verify);
+        content.Children.Add(note);
+        var title = isNew ? "Set Password" : "Change Password";
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = content,
+            PrimaryButtonText = title,
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false,
+            XamlRoot = Content.XamlRoot,
+            Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+        };
+        void Check(object _, RoutedEventArgs __) => dialog.IsPrimaryButtonEnabled = password.Password.Length > 0 && verify.Password.Length > 0;
+        password.PasswordChanged += Check;
+        verify.PasswordChanged += Check;
+        dialog.PrimaryButtonClick += async (d, args) =>
+        {
+            var deferral = args.GetDeferral();
+            try
+            {
+                string? error = null;
+                if (password.Password != verify.Password) error = "The passwords don't match.";
+                else if (password.Password.Trim().Length < 6) error = "Use at least 6 characters.";
+                else
+                {
+                    var pw = password.Password;
+                    error = await SendSharing("set_password", w => w.WriteString("password", pw), alert: false);
+                }
+                if (error != null)
+                {
+                    note.Text = error;
+                    note.Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
+                    args.Cancel = true;
+                }
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+        dialogOpen = true;
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            dialogOpen = false;
+        }
+    }
+
+    async Task<bool> ConfirmAsync(string title, string text, string action)
+    {
+        if (dialogOpen) return false;
+        dialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                Title = title,
+                Content = text,
+                PrimaryButtonText = action,
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot,
+                Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+            };
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            dialogOpen = false;
+        }
+    }
+
+    async Task AlertAsync(string text)
+    {
+        if (dialogOpen) return;
+        dialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                Title = text,
+                CloseButtonText = "OK",
+                XamlRoot = Content.XamlRoot,
+                Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            dialogOpen = false;
+        }
+    }
 
     async void CheckNow_Click(object sender, RoutedEventArgs e)
     {

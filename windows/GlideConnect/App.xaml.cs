@@ -34,7 +34,7 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         Native.gn_log_to(Path.Combine(Store.Folder, "Logs"));
-        Native.Log($"Glide Connect {Native.Version} on {OsName}");
+        Native.Log($"Glide {Native.Version} on {OsName}");
         Store.Load();
         StatusPoller.Start();
         if (TestHook.Active)
@@ -42,8 +42,21 @@ public partial class App : Application
             TestHook.Run();
             return;
         }
-        ShowHome();
+        var home = ShowHome();
+        if (Program.OpenSharing) home.ShowSettings();
+        WatchForSharing();
         Updater.Start();
+    }
+
+    /// <summary>The tray icon of the PC's sharing service opens Settings › Sharing in this copy.</summary>
+    static void WatchForSharing()
+    {
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        var show = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowSharingEvent);
+        new Thread(() =>
+        {
+            while (show.WaitOne()) queue.TryEnqueue(() => ShowHome().ShowSettings());
+        }) { IsBackground = true, Name = "show sharing" }.Start();
     }
 
     public static MainWindow ShowHome()

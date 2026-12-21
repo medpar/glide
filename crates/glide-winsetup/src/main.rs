@@ -1,5 +1,5 @@
-//! GlideConnectSetup.exe: installs Glide Connect, the Windows app, for the
-//! person running it; updates it in place; uninstalls it (setup.rs).
+//! GlideSetup.exe: installs Glide, the Windows app, for the person running
+//! it; updates it in place; uninstalls it (setup.rs).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -15,6 +15,6 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Glide Connect's setup runs on Windows.");
+    eprintln!("Glide's setup runs on Windows.");
     std::process::exit(2);
 }

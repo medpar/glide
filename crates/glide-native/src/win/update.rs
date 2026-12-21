@@ -1,6 +1,6 @@
-//! Glide Connect's own updates: a manifest signed for the "windows-client"
+//! The Windows app's own updates: a manifest signed for the "windows-client"
 //! channel at `{relay}/update/windows-client.json`, naming a new
-//! GlideConnectSetup.exe. The app installs it when no session is open.
+//! GlideSetup.exe. The app installs it when no session is open.
 
 use anyhow::{Context, Result};
 use glide_core::update::{self, Manifest};

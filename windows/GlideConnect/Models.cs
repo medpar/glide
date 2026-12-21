@@ -207,6 +207,8 @@ sealed class TestResult
     public RenderStats? Render { get; set; }
     public StatsEvent? Stats { get; set; }
     public ProbeResult? Probe { get; set; }
+    public string? SharingId { get; set; }
+    public bool SharingOnline { get; set; }
     public List<string> Screenshots { get; set; } = [];
 }
 

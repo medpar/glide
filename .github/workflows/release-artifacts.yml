@@ -1,7 +1,7 @@
 name: release-artifacts
 
 # The parts of a release that only build on Linux and Windows: the Linux
-# tarballs and Glide Connect's app (its WinUI shell). scripts/release.sh runs
+# tarballs and the Windows app's WinUI shell. scripts/release.sh runs
 # this for the version it is releasing, downloads the results and finishes
 # them with what stays off GitHub: the relay's address (a relay-url file in
 # each tarball) and glide_native.dll built for it. Nothing here knows the

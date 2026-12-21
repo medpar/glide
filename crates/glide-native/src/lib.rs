@@ -1,4 +1,4 @@
-//! glide_native.dll: the native half of Glide Connect, the Windows app.
+//! glide_native.dll: the native half of Glide for Windows (Glide Connect in its files).
 //!
 //! The C# app (windows/) draws the windows and keeps the list of PCs. This
 //! library does everything on a session's hot path, so no frame, sound

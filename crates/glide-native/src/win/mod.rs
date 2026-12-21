@@ -388,7 +388,7 @@ pub unsafe extern "C" fn gn_exclude_from_capture(hwnd: isize, exclude: bool) {
     system::exclude_from_capture(hwnd, exclude);
 }
 
-/// Looks for a newer Glide Connect on `relay`: the signed manifest as JSON
+/// Looks for a newer Windows app on `relay`: the signed manifest as JSON
 /// when there is one, "{}" when this is the latest, null when the check
 /// failed. Blocks.
 #[unsafe(no_mangle)]

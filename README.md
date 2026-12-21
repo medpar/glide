@@ -41,12 +41,14 @@
 
 ## Download
 
-| System | Share this computer | Reach other computers |
-| --- | --- | --- |
-| **Mac** (Apple silicon, macOS 14+) | [Glide for Mac](https://github.com/medpar/glide/releases/latest/download/Glide-mac.zip) (both in one app) | ← same app |
-| **Windows** 11 / 10 (x64) | [GlideSetup.exe](https://github.com/medpar/glide/releases/latest/download/GlideSetup.exe) | [Glide Connect](https://github.com/medpar/glide/releases/latest/download/GlideConnectSetup.exe) |
-| **Linux** (GNOME 46+ or a server) | [x86‑64](https://github.com/medpar/glide/releases/latest/download/glide-linux-x86_64.tar.gz) · [ARM64](https://github.com/medpar/glide/releases/latest/download/glide-linux-aarch64.tar.gz) (both in one) | ← same download |
-| **iPhone & iPad** (iOS 17+) | — | [Build with Xcode](#build-it-yourself) |
+One app on each computer reaches your other computers and, if you turn it on, shares this one.
+
+| System | Download |
+| --- | --- |
+| **Mac** (Apple silicon, macOS 14+) | [Glide-mac.zip](https://github.com/medpar/glide/releases/latest/download/Glide-mac.zip) |
+| **Windows** 10 / 11 (x64) | [GlideSetup.exe](https://github.com/medpar/glide/releases/latest/download/GlideSetup.exe) |
+| **Linux** (GNOME 46+ or a server) | [x86‑64](https://github.com/medpar/glide/releases/latest/download/glide-linux-x86_64.tar.gz) · [ARM64](https://github.com/medpar/glide/releases/latest/download/glide-linux-aarch64.tar.gz) |
+| **iPhone & iPad** (iOS 17+) | [Build with Xcode](#build-it-yourself) (reaches your computers; doesn't share) |
 
 The apps aren't signed by Apple or Microsoft yet. The first time you open one on a Mac, choose
 **Open Anyway** in System Settings › Privacy & Security. On Windows, choose **More info ›
@@ -65,7 +67,11 @@ like `https://glide-relay.you.workers.dev`.
 **2. Share a computer.** Install Glide on it, enter your relay's address, and set a password.
 Glide shows the computer's 9-digit ID.
 
-- **Windows:** run `GlideSetup.exe`. The relay and password fields are in its window.
+- **Windows:** run `GlideSetup.exe` and open Glide's **Settings**. Enter the relay under
+  **Advanced**, then turn on **Share this PC** under **Sharing** and allow it as an
+  administrator. On a PC nobody sits at, `GlideSetup.exe --install` installs only the sharing
+  service; then run `"C:\Program Files\Glide\glide.exe" --set-relay <address>` and
+  `--set-password <password>`.
 - **Mac:** open Glide › Settings. Enter the relay under **Advanced**, then turn on **Share this
   Mac** under **Sharing**.
 - **Linux:** unpack the download, run `glide/install.sh`, then use Preferences ›
@@ -77,7 +83,7 @@ Glide shows the computer's 9-digit ID.
 connect. The password is asked only once.
 
 <p align="center">
-  <img src="docs/images/windows.png" width="420" alt="Glide Connect on Windows">
+  <img src="docs/images/windows.png" width="420" alt="Glide on Windows">
   <img src="docs/images/linux.png" width="400" alt="Glide on Linux">
 </p>
 
@@ -94,8 +100,8 @@ connect. The password is asked only once.
 - **Take the PC back.** Press Ctrl three times on its own keyboard to end the session.
 - **SSH built in.** `ssh my-pc` opens a shell through the same connection, with `scp`, `sftp`
   and port forwarding.
-- **Updates.** Builds from this page don't update themselves: download the new release when
-  one comes out.
+- **Updates.** Builds from this page don't update themselves: install the new release over
+  the old one when one comes out. On Windows that updates sharing too.
 
 <p align="center">
   <picture>

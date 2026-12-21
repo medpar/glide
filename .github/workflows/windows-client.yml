@@ -1,11 +1,13 @@
 name: windows-client
 
-# Glide Connect, the Windows app that controls Glide hosts: builds
-# glide_native.dll, the app (WinUI 3, NativeAOT) and GlideConnectSetup.exe,
-# installs it for the runner's user and runs it against a local relay: with
-# the synthetic host (password, picture, sound, clipboard, input to picture,
-# full screen), then with the real host capturing this runner's screen. Then
-# an update to a "9.9.9" build when the app quits, and the uninstall.
+# Glide for Windows (Glide Connect in its files), the app that reaches other
+# computers and shares this one: builds glide_native.dll, the app (WinUI 3,
+# NativeAOT) and GlideSetup.exe with glide.exe inside, installs it for the
+# runner's user and runs it against a local relay: with the synthetic host
+# (password, picture, sound, clipboard, input to picture, full screen), then
+# with the real host capturing this runner's screen. Then sharing this PC from
+# the app (Settings › Sharing, off and on again with the same ID), an update
+# to a "9.9.9" build when the app quits, and the uninstall, sharing included.
 # Screenshots, result.json files and logs are in the glide-connect-e2e artifact.
 
 on:
@@ -15,6 +17,7 @@ on:
       - "windows/**"
       - "crates/glide-native/**"
       - "crates/glide-winsetup/**"
+      - "crates/glide-host/src/win/**"
       - "crates/glide-client/**"
       - "crates/glide-core/**"
       - "scripts/package-windows-client.sh"
@@ -65,25 +68,28 @@ jobs:
         run: |
           # Updates signed with a throwaway key; a "9.9.9" setup is the update.
           export GLIDE_UPDATE_KEY=$(target/release/glide-release.exe keygen ci-update.key)
-          GLIDE_VERSION=9.9.9 scripts/package-windows-client.sh GlideConnect-app.zip update
-          scripts/package-windows-client.sh GlideConnect-app.zip dist
+          GLIDE_VERSION=9.9.9 scripts/package-windows-client.sh GlideConnect-app.zip update --host target/release/glide.exe
+          scripts/package-windows-client.sh GlideConnect-app.zip dist --host target/release/glide.exe
           mkdir -p server/public/update
-          target/release/glide-release.exe sign windows-client ci-update.key update/GlideConnectSetup.exe 9.9.9 \
-            http://127.0.0.1:8796/GlideConnectSetup.exe > server/public/update/windows-client.json
+          target/release/glide-release.exe sign windows-client ci-update.key update/GlideSetup.exe 9.9.9 \
+            http://127.0.0.1:8796/GlideSetup.exe > server/public/update/windows-client.json
           cat server/public/update/windows-client.json
 
       - name: Install
         run: |
           # A GUI-subsystem program: piping makes PowerShell wait for it.
-          dist\GlideConnectSetup.exe /silent | Out-Host
+          dist\GlideSetup.exe /silent | Out-Host
           $dir = "$env:LOCALAPPDATA\Programs\Glide Connect"
           $ok = $true
-          foreach ($f in "GlideConnect.exe", "glide_native.dll", "Uninstall.exe") {
+          foreach ($f in "GlideConnect.exe", "glide_native.dll", "glide.exe", "Uninstall.exe") {
             if (-not (Test-Path "$dir\$f")) { Write-Host "FAIL: no $f"; $ok = $false }
           }
-          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Glide Connect.lnk")) { Write-Host "FAIL: no Start menu shortcut"; $ok = $false }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Glide.lnk")) { Write-Host "FAIL: no Start menu shortcut"; $ok = $false }
           $entry = Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlideConnect -ErrorAction SilentlyContinue
           if (-not $entry) { Write-Host "FAIL: no entry in Installed apps"; $ok = $false }
+          if ($entry.DisplayName -ne "Glide") { Write-Host "FAIL: Installed apps shows $($entry.DisplayName)"; $ok = $false }
+          # Sharing stays off until it's turned on in Settings.
+          if (Get-Service Glide -ErrorAction SilentlyContinue) { Write-Host "FAIL: the setup installed the service"; $ok = $false }
           $entry | Format-List DisplayName, DisplayVersion, Publisher, EstimatedSize, UninstallString | Out-String | Write-Host
           Get-Content "$env:LOCALAPPDATA\Glide Connect\setup.log"
           if (-not $ok) { exit 1 }
@@ -162,6 +168,42 @@ jobs:
           Get-Content "$out\data\Logs\*" -ErrorAction SilentlyContinue | Select-Object -Last 60
           exit $code
 
+      - name: Share this PC from the app
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Glide Connect"
+          $out = "$PWD\e2e\sharing"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $ok = $true
+          # What Share this PC runs, with the runner's administrator rights.
+          & "$dir\glide.exe" --install --with-app | Out-Host
+          $svc = Get-Service Glide -ErrorAction SilentlyContinue
+          if ($svc.Status -ne "Running") { Write-Host "FAIL: the service is $($svc.Status)"; $ok = $false }
+          $entry = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Glide -ErrorAction SilentlyContinue
+          if ($entry.SystemComponent -ne 1) { Write-Host "FAIL: the service has its own entry in Installed apps"; $ok = $false }
+          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Glide.lnk") { Write-Host "FAIL: the service has its own Start menu shortcut"; $ok = $false }
+          # Settings › Sharing: the ID, then online once it has handed the service the relay.
+          $env:GLIDE_CONNECT_TEST_OUT = $out
+          $env:GLIDE_CONNECT_TEST_RELAY = $env:RELAY
+          $env:GLIDE_CONNECT_TEST_SHARING = "1"
+          $app = Start-Process -PassThru -FilePath "$dir\GlideConnect.exe"
+          $null = $app.Handle
+          if ($app.WaitForExit(180000)) { $code = $app.ExitCode } else { Stop-Process -Id $app.Id -Force; Write-Host "FAIL: the app didn't finish"; $code = 1 }
+          Get-Content "$out\result.json" -ErrorAction SilentlyContinue
+          if ($code -ne 0) { $ok = $false }
+          $id = (Get-Content "$out\result.json" | ConvertFrom-Json).sharing_id
+          # Off keeps the ID and the paired devices; on again brings them back.
+          & "C:\Program Files\Glide\glide.exe" --uninstall --quiet --keep-data | Out-Host
+          Start-Sleep 6
+          if (Get-Service Glide -ErrorAction SilentlyContinue) { Write-Host "FAIL: the service is still there after turning sharing off"; $ok = $false }
+          if (-not (Test-Path C:\ProgramData\Glide\config.json)) { Write-Host "FAIL: turning sharing off lost the configuration"; $ok = $false }
+          & "$dir\glide.exe" --install --with-app | Out-Host
+          $st = $null
+          for ($i = 0; $i -lt 30; $i++) { try { $st = (& "C:\Program Files\Glide\glide.exe" --status | Out-String | ConvertFrom-Json) } catch { $st = $null }; if ($st.id) { break }; Start-Sleep 1 }
+          Write-Host "ID before: $id, after: $($st.id)"
+          if (-not $id -or $st.id -ne $id) { Write-Host "FAIL: the ID changed"; $ok = $false }
+          Get-Content "$out\data\Logs\*" -ErrorAction SilentlyContinue | Select-Object -Last 30
+          if (-not $ok) { exit 1 }
+
       - name: Update to 9.9.9 when the app quits
         run: |
           # The setup is served on its own: the relay serves files of 25 MiB at most.
@@ -187,11 +229,14 @@ jobs:
           Stop-Process -Name GlideConnect -ErrorAction SilentlyContinue
           $dir = "$env:LOCALAPPDATA\Programs\Glide Connect"
           & "$dir\Uninstall.exe" /uninstall /silent | Out-Host
-          Start-Sleep 5
+          Start-Sleep 8
           $ok = $true
           if (Test-Path $dir) { Write-Host "FAIL: $dir is still there"; $ok = $false }
-          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Glide Connect.lnk") { Write-Host "FAIL: the shortcut is still there"; $ok = $false }
+          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Glide.lnk") { Write-Host "FAIL: the shortcut is still there"; $ok = $false }
           if (Test-Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlideConnect) { Write-Host "FAIL: the entry in Installed apps is still there"; $ok = $false }
+          # Sharing that the app turned on goes with it.
+          if (Get-Service Glide -ErrorAction SilentlyContinue) { Write-Host "FAIL: the service is still there"; $ok = $false }
+          if (Test-Path "C:\Program Files\Glide") { Write-Host "FAIL: C:\Program Files\Glide is still there"; $ok = $false }
           Get-Content "$env:LOCALAPPDATA\Glide Connect\setup.log"
           if (-not $ok) { exit 1 }
 
@@ -202,7 +247,7 @@ jobs:
           name: glide-connect-app
           path: |
             GlideConnect-app.zip
-            dist/GlideConnectSetup.exe
+            dist/GlideSetup.exe
           if-no-files-found: ignore
 
       - name: Upload screenshots and logs

@@ -11,12 +11,23 @@ static class Program
     /// </summary>
     static Mutex? running;
 
+    /// <summary>Set by a second copy started with --sharing (the tray icon's): show Settings › Sharing.</summary>
+    public const string ShowSharingEvent = @"Local\GlideConnectShowSharing";
+
+    /// <summary>Started with --sharing: open on Settings, where Sharing is.</summary>
+    public static bool OpenSharing { get; private set; }
+
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
+        OpenSharing = args.Contains("--sharing");
         running = new Mutex(false, @"Local\GlideConnect", out var first);
         if (!first && !TestHook.Active)
         {
+            if (OpenSharing && EventWaitHandle.TryOpenExisting(ShowSharingEvent, out var show))
+            {
+                using (show) show.Set();
+            }
             BringOtherForward();
             return 0;
         }

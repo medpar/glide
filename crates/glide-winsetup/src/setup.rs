@@ -1,14 +1,20 @@
-//! Installs Glide Connect for the person running the setup, with no admin
-//! rights: the app in %LOCALAPPDATA%\Programs\Glide Connect, a Start menu
-//! shortcut and an entry in Settings > Apps, all their own. Nothing here
-//! touches the Glide host (its folder, service, shortcut or registry), and
-//! the only process it waits for is the app, through the mutex it holds.
+//! Installs Glide, the Windows app, for the person running the setup, with
+//! no admin rights: the app in %LOCALAPPDATA%\Programs\Glide Connect (its
+//! folder from when it was called Glide Connect), a Start menu shortcut and
+//! an entry in Settings > Apps, all their own. The app carries glide.exe,
+//! which shares the PC: Settings > Sharing installs it as a service, with
+//! the administrator's consent. The only process this waits for is the app,
+//! through the mutex it holds.
 //!
-//! GlideConnectSetup.exe               installs, then opens the app
+//! GlideSetup.exe                      installs, then opens the app; updates
+//!                                     sharing too if it's older (one prompt)
 //!   /silent [/relaunch] [/wait PID]   an update: no windows; waits for the
 //!                                     app (PID) to quit, opens it again
+//!   --install                         shares the PC, without the app: the
+//!                                     service only, as glide.exe --install
 //! Uninstall.exe /uninstall [/silent]  removes it all but the person's data
-//!                                     (%LOCALAPPDATA%\Glide Connect)
+//!                                     (%LOCALAPPDATA%\Glide Connect), and
+//!                                     sharing if the app turned it on
 
 use crate::payload;
 use anyhow::{Context, Result, bail};
@@ -21,11 +27,20 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, w};
 
+/// What people see: the window, Start, Installed apps.
+const NAME: &str = "Glide";
+/// The app's folders and files, named when it was Glide Connect.
 const APP: &str = "Glide Connect";
 const EXE: &str = "GlideConnect.exe";
+/// glide.exe, which shares the PC, inside the app's folder.
+const HOST_EXE: &str = "glide.exe";
+/// The shared PC's service and its entry in Installed apps (glide.exe's install.rs).
+const HOST_SERVICE_KEY: &str = r"SYSTEM\CurrentControlSet\Services\Glide";
+const HOST_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Glide";
 const UNINSTALLER: &str = "Uninstall.exe";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\GlideConnect";
 /// Held by the app while it runs.
@@ -43,6 +58,8 @@ const VERSION: &str = match option_env!("GLIDE_VERSION") {
 struct Options {
     silent: bool,
     uninstall: bool,
+    /// Only the service that shares the PC.
+    host_only: bool,
     relaunch: bool,
     wait: Option<u32>,
 }
@@ -66,6 +83,7 @@ pub fn run() -> i32 {
         match a.to_ascii_lowercase().as_str() {
             "/silent" => opts.silent = true,
             "/uninstall" => opts.uninstall = true,
+            "--install" | "/install" => opts.host_only = true,
             "/relaunch" => opts.relaunch = true,
             "/wait" => opts.wait = args.next().and_then(|p| p.parse().ok()),
             _ => {}
@@ -78,14 +96,25 @@ pub fn run() -> i32 {
     }
     // Nothing keeps the app's folder busy from here.
     let _ = std::env::set_current_dir(std::env::temp_dir());
-    let r = if opts.uninstall { uninstall(&opts) } else { install(&opts) };
-    let what = if opts.uninstall { "uninstall" } else { "install" };
+    let r = if opts.uninstall {
+        uninstall(&opts)
+    } else if opts.host_only {
+        install_host_only()
+    } else {
+        install(&opts)
+    };
+    let what = if opts.uninstall { "uninstall" } else if opts.host_only { "install sharing" } else { "install" };
     match r {
         Ok(()) => {
             log(&format!("{what} {VERSION}: done"));
             0
         }
         Err(e) if e.is::<Cancelled>() => 1,
+        // glide.exe has shown what went wrong.
+        Err(e) if e.is::<Failed>() => {
+            log(&format!("{what} {VERSION}: {e:#}"));
+            e.downcast_ref::<Failed>().map_or(1, |f| f.0 as i32)
+        }
         Err(e) => {
             log(&format!("{what} {VERSION}: {e:#}"));
             if !opts.silent {
@@ -97,7 +126,7 @@ pub fn run() -> i32 {
 }
 
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), style) }
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(NAME), style) }
 }
 
 /// The last runs, for when a silent update goes wrong.
@@ -135,7 +164,7 @@ fn app_running() -> bool {
     }
 }
 
-/// Waits for Glide Connect to quit: the process that started an update,
+/// Waits for the app to quit: the process that started an update,
 /// then the app itself, up to a minute when silent, else as long as the
 /// person wants.
 fn wait_for_app(opts: &Options) -> Result<()> {
@@ -150,11 +179,11 @@ fn wait_for_app(opts: &Options) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
     while app_running() {
         if !opts.silent {
-            if message("Quit Glide Connect, then try again.", MB_RETRYCANCEL | MB_ICONINFORMATION) != IDRETRY {
+            if message("Quit Glide, then try again.", MB_RETRYCANCEL | MB_ICONINFORMATION) != IDRETRY {
                 bail!(Cancelled);
             }
         } else if Instant::now() > deadline {
-            bail!("Glide Connect is still open");
+            bail!("Glide is still open");
         } else {
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -173,7 +202,7 @@ fn install(opts: &Options) -> Result<()> {
     let _ = std::fs::remove_dir_all(&new);
     let _ = std::fs::remove_dir_all(&old);
     let zip = payload::unpack(zip).context("This setup is damaged. Download it again.")?;
-    let size = payload::extract(&zip, &new).context("unpacking Glide Connect")?;
+    let size = payload::extract(&zip, &new).context("unpacking Glide")?;
     if !new.join(EXE).is_file() {
         let _ = std::fs::remove_dir_all(&new);
         bail!("This setup is incomplete. Download it again.");
@@ -186,21 +215,145 @@ fn install(opts: &Options) -> Result<()> {
     let _ = std::fs::remove_dir_all(&old);
     register(&dir, size + stub.len() as u64)?;
     shortcut(&dir)?;
+    if !opts.silent {
+        update_sharing(&dir);
+    }
     if !opts.silent || opts.relaunch {
-        Command::new(dir.join(EXE)).current_dir(&dir).spawn().context("opening Glide Connect")?;
+        Command::new(dir.join(EXE)).current_dir(&dir).spawn().context("opening Glide")?;
     }
     Ok(())
+}
+
+/// `GlideSetup.exe --install`: the service that shares the PC, as
+/// `glide.exe --install` installs it, from a copy of the glide.exe inside.
+fn install_host_only() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let bytes = std::fs::read(&exe).context("reading the setup")?;
+    let (_, zip) = payload::split(&bytes).context("This setup is incomplete. Download it again.")?;
+    let zip = payload::unpack(zip).context("This setup is damaged. Download it again.")?;
+    let dir = std::env::temp_dir().join(format!("GlideSetup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    payload::extract_matching(&zip, &dir, &|name| name == HOST_EXE).context("unpacking glide.exe")?;
+    let host = dir.join(HOST_EXE);
+    let r = if host.is_file() { run_host(&host, "--install") } else { Err(anyhow::anyhow!("This setup has no glide.exe.")) };
+    let _ = std::fs::remove_dir_all(&dir);
+    match r? {
+        0 => Ok(()),
+        code => bail!(Failed(code)),
+    }
+}
+
+/// glide.exe said what went wrong itself.
+#[derive(Debug)]
+struct Failed(u32);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "glide.exe exited with {}", self.0)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// Runs glide.exe with administrator rights (asking for them if needed)
+/// and waits for it: its exit code.
+fn run_host(exe: &Path, args: &str) -> Result<u32> {
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(args);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: if unsafe { IsUserAnAdmin().as_bool() } { PCWSTR::null() } else { w!("runas") },
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info).map_err(|_| Cancelled)?;
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1u32;
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        Ok(code)
+    }
+}
+
+fn host_installed() -> bool {
+    let mut key = HKEY::default();
+    let ok = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &HSTRING::from(HOST_SERVICE_KEY), None, KEY_READ, &mut key) }.is_ok();
+    if ok {
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+    }
+    ok
+}
+
+/// Sharing was turned on in the app, not with a glide.exe of its own.
+fn host_with_app() -> bool {
+    let mut v = 0u32;
+    let mut size = 4u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(HOST_UNINSTALL_KEY),
+            w!("SystemComponent"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+        .is_ok()
+            && v == 1
+    }
+}
+
+fn installed_host_exe() -> PathBuf {
+    PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join("Glide").join(HOST_EXE)
+}
+
+/// The version glide.exe prints, as glide.exe reads its own.
+fn host_version(exe: &Path) -> Option<String> {
+    let out = Command::new(exe).arg("--version").creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// 1.4.0 < 1.10.0.
+fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) < parts(b)
+}
+
+/// An installed sharing service older than the glide.exe in this setup
+/// gets this one, with one prompt for administrator rights: a download
+/// from GitHub has no relay to update it from. Declining leaves it as it is.
+fn update_sharing(dir: &Path) {
+    let host = dir.join(HOST_EXE);
+    if !host.is_file() || !host_installed() {
+        return;
+    }
+    let Some(installed) = host_version(&installed_host_exe()) else { return };
+    if !older(&installed, VERSION) {
+        return;
+    }
+    let args = if host_with_app() { "--install --with-app" } else { "--install" };
+    match run_host(&host, args) {
+        Ok(0) => log(&format!("sharing {installed} -> {VERSION}")),
+        Ok(code) => log(&format!("sharing {installed} -> {VERSION}: glide.exe exited with {code}")),
+        Err(e) => log(&format!("sharing {installed} -> {VERSION}: {e:#}")),
+    }
 }
 
 /// Swaps the new version in. The old one is moved aside, not deleted, so a
 /// failure leaves it working.
 fn replace(dir: &Path, new: &Path, old: &Path) -> Result<()> {
     if dir.exists() {
-        retry(|| std::fs::rename(dir, old)).context("Glide Connect's folder is in use. Close what has it open and try again")?;
+        retry(|| std::fs::rename(dir, old)).context("Glide's folder is in use. Close what has it open and try again")?;
     }
     if let Err(e) = retry(|| std::fs::rename(new, dir)) {
         let _ = std::fs::rename(old, dir);
-        return Err(e).context("installing Glide Connect");
+        return Err(e).context("installing Glide");
     }
     Ok(())
 }
@@ -253,7 +406,7 @@ fn reg_set_dword(name: &str, value: u32) -> Result<()> {
 /// The entry in Settings > Apps > Installed apps.
 fn register(dir: &Path, bytes: u64) -> Result<()> {
     let uninstaller = dir.join(UNINSTALLER).display().to_string();
-    reg_set("DisplayName", APP)?;
+    reg_set("DisplayName", NAME)?;
     reg_set("DisplayVersion", VERSION)?;
     reg_set("Publisher", "Glide")?;
     reg_set("DisplayIcon", &dir.join(EXE).display().to_string())?;
@@ -267,6 +420,11 @@ fn register(dir: &Path, bytes: u64) -> Result<()> {
 }
 
 fn start_menu_link() -> Result<PathBuf> {
+    Ok(known_folder(&FOLDERID_Programs)?.join(format!("{NAME}.lnk")))
+}
+
+/// The shortcut from when the app was called Glide Connect.
+fn old_start_menu_link() -> Result<PathBuf> {
     Ok(known_folder(&FOLDERID_Programs)?.join(format!("{APP}.lnk")))
 }
 
@@ -276,17 +434,29 @@ fn shortcut(dir: &Path) -> Result<()> {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(dir.join(EXE).as_os_str()))?;
         link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
-        link.SetDescription(&HSTRING::from(APP))?;
+        link.SetDescription(&HSTRING::from(NAME))?;
         let file: IPersistFile = link.cast()?;
         file.Save(&HSTRING::from(start_menu_link()?.as_os_str()), true)?;
     }
+    let _ = std::fs::remove_file(old_start_menu_link()?);
     Ok(())
 }
 
 fn uninstall(opts: &Options) -> Result<()> {
     let dir = known_folder(&FOLDERID_UserProgramFiles)?.join(APP);
     wait_for_app(opts)?;
+    // Sharing the app turned on goes with it, as on the Mac; one set up
+    // with glide.exe on its own stays (it has its own entry in Apps).
+    if host_installed() && host_with_app() {
+        let host = installed_host_exe();
+        match run_host(&host, "--uninstall --quiet") {
+            Ok(0) => log("sharing removed"),
+            Ok(code) => log(&format!("removing sharing: glide.exe exited with {code}")),
+            Err(e) => log(&format!("removing sharing: {e:#}")),
+        }
+    }
     let _ = std::fs::remove_file(start_menu_link()?);
+    let _ = std::fs::remove_file(old_start_menu_link()?);
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY));
     }
@@ -304,6 +474,6 @@ fn uninstall(opts: &Options) -> Result<()> {
         .raw_arg(format!("/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .context("removing Glide Connect's folder")?;
+        .context("removing Glide's folder")?;
     Ok(())
 }

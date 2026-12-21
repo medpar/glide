@@ -1,5 +1,6 @@
-//! The app inside GlideConnectSetup.exe: a zip appended to this program,
-//! then the zip's length (u64, little-endian) and a tag, as
+//! The app inside GlideSetup.exe, glide.exe (which shares the PC) included:
+//! a zip appended to this program, then the zip's length (u64,
+//! little-endian) and a tag, as
 //! scripts/package-windows-client.sh packs it. The zip stores its files
 //! uncompressed and is itself compressed with xz, which packs the app's
 //! many similar DLLs far smaller than a zip compressing each file alone.
@@ -56,6 +57,11 @@ fn target(dir: &Path, name: &str) -> Result<PathBuf> {
 
 /// Writes every file in `zip` under `dir`; the bytes written.
 pub fn extract(zip: &[u8], dir: &Path) -> Result<u64> {
+    extract_matching(zip, dir, &|_| true)
+}
+
+/// Writes the files in `zip` whose names `keep` accepts under `dir`.
+pub fn extract_matching(zip: &[u8], dir: &Path, keep: &dyn Fn(&str) -> bool) -> Result<u64> {
     const END: &[u8] = b"PK\x05\x06";
     let lowest = zip.len().saturating_sub(22 + 0xFFFF);
     let end = (lowest..=zip.len().saturating_sub(22)).rev().find(|&i| zip[i..].starts_with(END)).context("no zip in the setup")?;
@@ -77,6 +83,9 @@ pub fn extract(zip: &[u8], dir: &Path) -> Result<u64> {
             continue;
         }
         let path = target(dir, name)?;
+        if !keep(name) {
+            continue;
+        }
         ensure!(zip.get(local..local + 4) == Some(b"PK\x03\x04"), "damaged zip entry: {name}");
         let start = local + 30 + le16(zip, local + 26)? + le16(zip, local + 28)?;
         let data = zip.get(start..start + packed).context("zip cut short")?;
@@ -172,6 +181,16 @@ mod tests {
         assert_eq!(extract(payload, &dir).unwrap(), 5006);
         assert_eq!(std::fs::read(dir.join("GlideConnect.exe")).unwrap(), b"MZ app");
         assert_eq!(std::fs::read(dir.join("Assets").join("Glide.png")).unwrap(), vec![7; 5000]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_file_comes_out_alone() {
+        let app = zip(&[("GlideConnect.exe", b"MZ app"), ("glide.exe", b"MZ host")]);
+        let dir = temp("one");
+        assert_eq!(extract_matching(&app, &dir, &|n| n == "glide.exe").unwrap(), 7);
+        assert_eq!(std::fs::read(dir.join("glide.exe")).unwrap(), b"MZ host");
+        assert!(!dir.join("GlideConnect.exe").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

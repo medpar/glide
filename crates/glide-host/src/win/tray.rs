@@ -173,7 +173,9 @@ pub fn run(show: bool) -> Result<()> {
             }
             Event::UserEvent(UserEvent::Menu(ev)) => {
             if ev.id == open_item.id() {
-                show_window(&window);
+                if !open_app() {
+                    show_window(&window);
+                }
             } else if ev.id == disconnect_item.id() {
                 std::thread::spawn(|| {
                     let _ = super::pipe::request(&json!({"cmd": "disconnect"}));
@@ -184,10 +186,22 @@ pub fn run(show: bool) -> Result<()> {
             }
             Event::UserEvent(UserEvent::Tray(ev)) => match ev {
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: tray_icon::MouseButtonState::Up, .. }
-                | TrayIconEvent::DoubleClick { .. } => show_window(&window),
+                | TrayIconEvent::DoubleClick { .. } => {
+                    if !open_app() {
+                        show_window(&window);
+                    }
+                }
                 _ => {}
             },
             _ => {}
         }
     });
+}
+
+/// The Glide app, where sharing is turned on: Settings › Sharing, when it's
+/// installed for this person. False leaves it to this window.
+fn open_app() -> bool {
+    let Ok(base) = std::env::var("LOCALAPPDATA") else { return false };
+    let exe = std::path::Path::new(&base).join(r"Programs\Glide Connect\GlideConnect.exe");
+    exe.is_file() && std::process::Command::new(&exe).arg("--sharing").spawn().is_ok()
 }

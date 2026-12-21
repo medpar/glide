@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml;
 namespace GlideConnect;
 
 /// <summary>
-/// Glide Connect's own updates: checked at launch and every hour against the
+/// The app's own updates: checked at launch and every hour against the
 /// signed "windows-client" manifest on the relay (glide_native checks the
 /// signature and the download). A new setup installs silently when no session
 /// is open and the main window isn't in use, or when the app quits.
@@ -50,7 +50,7 @@ static class Updater
             var manifest = await Task.Run(() => Native.Take(Native.gn_update_check(relay)));
             if (manifest == null) return "Couldn't check for updates.";
             var version = VersionOf(manifest);
-            if (version == null) return "Glide Connect is up to date.";
+            if (version == null) return "Glide is up to date.";
             if (!userAsked && !App.Store.Prefs.AutoUpdate) return $"Version {version} is available.";
             var path = Path.Combine(Store.Folder, "Updates", $"GlideConnectSetup-{version}.exe");
             if (!File.Exists(path) && !await Task.Run(() => Native.gn_update_download(manifest, path)))

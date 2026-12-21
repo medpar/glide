@@ -43,6 +43,12 @@ pub fn installed_version() -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// Sharing was turned on in the Glide app, which is then the one entry in
+/// Start and in Installed apps: the service's own entry is hidden.
+pub fn with_app() -> bool {
+    reg_get_dword(HKEY_LOCAL_MACHINE, UNINSTALL_KEY, "SystemComponent") == Some(1)
+}
+
 /// Run this executable elevated with `args` and wait for it. Returns its exit code.
 pub fn run_elevated(args: &str) -> Result<u32> {
     let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
@@ -138,8 +144,9 @@ fn copy_with_retry(src: &Path, dst: &Path) -> Result<()> {
     Err(last.unwrap()).context("copying glide.exe")
 }
 
-/// Elevated installation (also used to upgrade in place).
-pub fn install() -> Result<()> {
+/// Elevated installation (also used to upgrade in place). `with_app`: from
+/// the Glide app, which stands in for this program in Start and Installed apps.
+pub fn install(with_app: bool) -> Result<()> {
     let src = std::env::current_exe()?;
     let dir = install_dir();
     let exe = installed_exe();
@@ -209,6 +216,11 @@ pub fn install() -> Result<()> {
     reg_set(HKEY_LOCAL_MACHINE, UNINSTALL_KEY, "InstallLocation", &dir.display().to_string())?;
     let _ = reg_set_dword(HKEY_LOCAL_MACHINE, UNINSTALL_KEY, "NoModify", 1);
     let _ = reg_set_dword(HKEY_LOCAL_MACHINE, UNINSTALL_KEY, "NoRepair", 1);
+    if with_app {
+        let _ = reg_set_dword(HKEY_LOCAL_MACHINE, UNINSTALL_KEY, "SystemComponent", 1);
+    } else {
+        reg_delete_value(HKEY_LOCAL_MACHINE, UNINSTALL_KEY, "SystemComponent");
+    }
     // Allow a service to send Ctrl+Alt+Del (keeps a stricter policy if one is set).
     if reg_get_dword(HKEY_LOCAL_MACHINE, POLICY_KEY, "SoftwareSASGeneration").unwrap_or(0) == 0 {
         let _ = reg_set_dword(HKEY_LOCAL_MACHINE, POLICY_KEY, "SoftwareSASGeneration", 1);
@@ -228,7 +240,11 @@ pub fn install() -> Result<()> {
         "profile=any",
     ]))
     .status();
-    let _ = shortcut(&exe);
+    if with_app {
+        let _ = std::fs::remove_file(start_menu_link());
+    } else {
+        let _ = shortcut(&exe);
+    }
 
     service.start::<&str>(&[]).or_else(|e| {
         // Already running is fine.
@@ -255,7 +271,9 @@ fn shortcut(exe: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn uninstall() -> Result<()> {
+/// `keep_data`: the configuration (ID, password, paired devices) stays, as
+/// when sharing is turned off in the app.
+pub fn uninstall(keep_data: bool) -> Result<()> {
     if let Ok(m) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) {
         stop_service(&m);
         if let Ok(s) = m.open_service(SERVICE_NAME, ServiceAccess::DELETE) {
@@ -277,7 +295,9 @@ pub fn uninstall() -> Result<()> {
     let _ = std::fs::remove_file(start_menu_link());
     let _ = hidden(Command::new("netsh").args(["advfirewall", "firewall", "delete", "rule", "name=Glide"])).status();
     let _ = hidden(Command::new("taskkill").args(["/F", "/IM", "glide.exe", "/FI", &format!("PID ne {}", std::process::id())])).status();
-    let _ = std::fs::remove_dir_all(super::data_dir());
+    if !keep_data {
+        let _ = std::fs::remove_dir_all(super::data_dir());
+    }
     // Remove the program folder once this process has exited.
     let dir = install_dir();
     let _ = hidden(Command::new("cmd").raw_arg(format!("/C ping 127.0.0.1 -n 3 > nul & rmdir /S /Q \"{}\"", dir.display())))

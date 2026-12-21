@@ -175,7 +175,9 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
         }
         Some("--install") => {
             init_logging("install", &data_dir().join("logs"));
-            if let Err(e) = install::install() {
+            // From the Glide app (Settings > Sharing), or as it was installed before.
+            let with_app = args.iter().any(|a| a == "--with-app") || install::with_app();
+            if let Err(e) = install::install(with_app) {
                 tracing::error!("install failed: {e:#}");
                 message(&format!("Glide couldn't be installed.\n\n{e:#}"), true);
                 std::process::exit(1);
@@ -199,12 +201,25 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
             Ok(())
         }
         Some("--uninstall") => {
+            // --quiet: no message (the app asks); --keep-data: the ID, password
+            // and paired devices stay for when sharing is turned on again.
+            let quiet = args.iter().any(|a| a == "--quiet");
+            let keep_data = args.iter().any(|a| a == "--keep-data");
             if !install::is_elevated() {
-                install::run_elevated("--uninstall")?;
+                let mut a = String::from("--uninstall");
+                if quiet {
+                    a.push_str(" --quiet");
+                }
+                if keep_data {
+                    a.push_str(" --keep-data");
+                }
+                install::run_elevated(&a)?;
                 return Ok(());
             }
-            install::uninstall()?;
-            message("Glide was removed from this PC.", false);
+            install::uninstall(keep_data)?;
+            if !quiet {
+                message("Glide was removed from this PC.", false);
+            }
             Ok(())
         }
         _ => launcher(),
@@ -219,7 +234,7 @@ fn launcher() -> anyhow::Result<()> {
         && install::installed_version().is_none_or(|v| update::newer(glide_core::VERSION, &v));
     if !installed || outdated {
         let ok = if install::is_elevated() {
-            install::install().map_err(|e| {
+            install::install(install::with_app()).map_err(|e| {
                 message(&format!("Glide couldn't be installed.\n\n{e:#}"), true);
                 e
             })?;

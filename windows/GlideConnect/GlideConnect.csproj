@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Glide Connect: the Windows app that controls Glide hosts. WinUI 3,
-       unpackaged and self-contained, compiled ahead of time. The picture,
-       sound, clipboard and keyboard run in glide_native.dll (crates/glide-native),
-       which the build copies in from GlideNativeDll. -->
+  <!-- Glide for Windows (named Glide Connect in its files): reaches other
+       computers, and shares this PC through glide.exe, which the setup puts
+       beside it. WinUI 3, unpackaged and self-contained, compiled ahead of
+       time. The picture, sound, clipboard and keyboard run in glide_native.dll
+       (crates/glide-native), which the build copies in from GlideNativeDll. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
@@ -11,7 +12,7 @@
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <RootNamespace>GlideConnect</RootNamespace>
     <AssemblyName>GlideConnect</AssemblyName>
-    <Product>Glide Connect</Product>
+    <Product>Glide</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Glide.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
