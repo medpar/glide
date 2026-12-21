@@ -236,7 +236,10 @@ jobs:
           if (Test-Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlideConnect) { Write-Host "FAIL: the entry in Installed apps is still there"; $ok = $false }
           # Sharing that the app turned on goes with it.
           if (Get-Service Glide -ErrorAction SilentlyContinue) { Write-Host "FAIL: the service is still there"; $ok = $false }
-          if (Test-Path "C:\Program Files\Glide") { Write-Host "FAIL: C:\Program Files\Glide is still there"; $ok = $false }
+          # Windows' camera service can hold Glide Camera's DLL until it restarts, as with
+          # glide.exe --uninstall on its own; the program itself has to go.
+          Get-ChildItem -Recurse "C:\Program Files\Glide" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "left: $($_.FullName)" }
+          if (Test-Path "C:\Program Files\Glide\glide.exe") { Write-Host "FAIL: C:\Program Files\Glide\glide.exe is still there"; $ok = $false }
           Get-Content "$env:LOCALAPPDATA\Glide Connect\setup.log"
           if (-not $ok) { exit 1 }
 
