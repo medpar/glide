@@ -63,7 +63,21 @@ public sealed partial class MainWindow : Window
 
     public void ShowDevices() => Nav.SelectedItem = DevicesItem;
 
-    public void ShowSettings() => Nav.SelectedItem = Nav.SettingsItem;
+    /// <summary>Settings; in a window just opened, once its NavigationView has its Settings item.</summary>
+    public void ShowSettings()
+    {
+        if (Nav.SettingsItem != null)
+        {
+            Nav.SelectedItem = Nav.SettingsItem;
+            return;
+        }
+        void Loaded(object sender, RoutedEventArgs e)
+        {
+            Nav.Loaded -= Loaded;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => Nav.SelectedItem = Nav.SettingsItem);
+        }
+        Nav.Loaded += Loaded;
+    }
 
     /// <summary>What Settings › Sharing last heard from the service (tests).</summary>
     internal SharingStatus? SharingNow => sharing;

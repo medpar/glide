@@ -93,6 +93,9 @@ static class TestHook
     {
         var home = App.ShowHome();
         home.ShowSettings();
+        await Task.Delay(1000);
+        // A window that was already open, too, as when the tray icon opens Sharing.
+        home.ShowSettings();
         var clock = Stopwatch.StartNew();
         while (home.SharingNow is not { Online: true } && clock.Elapsed < TimeSpan.FromSeconds(90)) await Task.Delay(500);
         await Task.Delay(1000);
