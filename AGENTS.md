@@ -148,8 +148,8 @@ gh run download <run-id>    # artifacts: pc-logs, mac-shots (last-session-fullsc
 `scripts/release.sh X.Y.Z` runs on the release Mac. It:
 
 - bumps the versions;
-- starts `release-artifacts.yml` on GitHub, which builds the Linux binaries and Glide
-  Connect's app from `main` as pushed (so push first);
+- starts `release-artifacts.yml` on GitHub, which builds the Linux binaries and the Windows
+  app's WinUI shell from `main` as pushed (so push first);
 - runs the `glide-core` tests;
 - cross-builds `glide.exe`, then builds and signs the Mac app with Glide Host inside, all
   against the relay in `Glide Release/relay-url`, and checks that they have it built in;
@@ -162,8 +162,8 @@ gh run download <run-id>    # artifacts: pc-logs, mac-shots (last-session-fullsc
 - commits `Release X.Y.Z`, tags `vX.Y.Z` and pushes.
 
 The tag starts `downloads.yml`, which publishes the same version on GitHub without a relay
-inside (`glide_core::BUILT_IN_RELAY` is false): the hosts wait until a relay is entered (the
-Windows window, the Mac and Linux apps' settings, or `glide --set-relay`), and the viewers
+inside (`glide_core::BUILT_IN_RELAY` is false): the hosts wait until a relay is entered (each
+app's settings, the Windows tray window, or `glide --set-relay`), and the viewers
 report `no_relay` until one is set. Builds made with `GLIDE_RELAY_URL` never show any of it.
 
 `GLIDE_COMMIT_TRAILER` adds a trailer to that commit. The script needs the secrets in
