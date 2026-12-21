@@ -36,7 +36,8 @@ export GLIDE_RELAY_URL="$RELAY"
 [ -f "$KEY" ] || { echo "missing $KEY" >&2; exit 1; }
 [ -n "$IDENTITY" ] || { echo "put the signing certificate's SHA-1 in $SECRETS/signing-identity" >&2; exit 1; }
 # An app built without the relay could never reach the PC or update again.
-uses_relay() { grep -q -a -F "$RELAY" "$1" && ! grep -q -a -F relay.invalid "$1"; }
+# (The bare name relay.invalid is in every build: is_relay() looks for it.)
+uses_relay() { grep -q -a -F "$RELAY" "$1" && ! grep -q -a -F https://relay.invalid "$1"; }
 
 step() { printf '\n== %s\n' "$*"; }
 
