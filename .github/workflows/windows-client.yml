@@ -243,6 +243,21 @@ jobs:
           Get-Content "$env:LOCALAPPDATA\Glide Connect\setup.log"
           if (-not $ok) { exit 1 }
 
+      - name: GlideSetup.exe --install shares the PC without the app
+        run: |
+          # A PC nobody sits at, and pc-check: the service only, as glide.exe --install did.
+          dist\GlideSetup.exe --install | Out-Host
+          $ok = $true
+          $svc = Get-Service Glide -ErrorAction SilentlyContinue
+          if ($svc.Status -ne "Running") { Write-Host "FAIL: the service is $($svc.Status)"; $ok = $false }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\Glide Connect\GlideConnect.exe") { Write-Host "FAIL: the app was installed too"; $ok = $false }
+          $st = $null
+          for ($i = 0; $i -lt 30; $i++) { try { $st = (& "C:\Program Files\Glide\glide.exe" --status | Out-String | ConvertFrom-Json) } catch { $st = $null }; if ($st.id) { break }; Start-Sleep 1 }
+          Write-Host "service $($st.version), ID $($st.id)"
+          if (-not $st.id) { Write-Host "FAIL: no status from the service"; $ok = $false }
+          & "C:\Program Files\Glide\glide.exe" --uninstall --quiet | Out-Host
+          if (-not $ok) { exit 1 }
+
       - name: Upload the app and the setup
         if: always()
         uses: actions/upload-artifact@v4
